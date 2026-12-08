@@ -292,8 +292,9 @@ live in that user's cache.
 ## Tuning
 
 ```bash
-# Add custom files to the FIM watchlist (defaults already cover
-# /etc/passwd, /etc/sudoers*, /etc/ssh/sshd_config, /etc/hosts, etc.):
+# Add custom files to the FIM watchlist. `set` appends to the defaults
+# (/etc/passwd, /etc/sudoers*, /etc/ssh/sshd_config, /etc/hosts, etc.) and
+# replaces whatever you added with an earlier `set`:
 milog config set AUDIT_FIM_PATHS "/etc/nginx/nginx.conf /etc/nginx/sites-enabled/*"
 
 # Add directories to scan for persistence (defaults already cover

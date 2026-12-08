@@ -19,6 +19,7 @@ _cfg_read_logs() {
 
 _cfg_write_line() {
     local line="$1" key="${1%%=*}"
+    key="${key//+/[+]}"
     _cfg_ensure_dir || return 1
     [[ -e "$MILOG_CONFIG" ]] || : > "$MILOG_CONFIG"
     if grep -qE "^[[:space:]]*${key}=" "$MILOG_CONFIG" 2>/dev/null; then
@@ -140,11 +141,38 @@ config_path() {
     echo "$MILOG_CONFIG"
 }
 
+# Audit watchlists are bash arrays; `set` appends to the defaults instead of overwriting element 0 with a string.
+_CFG_ARRAY_KEYS=" AUDIT_FIM_PATHS AUDIT_PERSISTENCE_PATHS AUDIT_ACCOUNTS_PATHS AUDIT_YARA_PATHS "
+
+_cfg_set_array() {
+    local key="$1" val="$2" w line
+    local -a words
+    read -r -a words <<< "$val"
+    line="${key}+=("
+    for w in "${words[@]}"; do
+        printf -v w '%q' "$w"
+        line+="$w "
+    done
+    line="${line% })"
+    # A plain KEY="..." line from older versions only replaced element 0; drop it.
+    if [[ -f "$MILOG_CONFIG" ]] && grep -qE "^[[:space:]]*${key}=[^(]" "$MILOG_CONFIG"; then
+        local tmp; tmp=$(mktemp)
+        grep -vE "^[[:space:]]*${key}=[^(]" "$MILOG_CONFIG" > "$tmp" && mv "$tmp" "$MILOG_CONFIG"
+        echo -e "${Y}Removed${NC} old string-form ${key}= line (it never worked as a list)"
+    fi
+    _cfg_write_line "$line"
+    echo -e "${G}Set${NC} ${line} in $MILOG_CONFIG (added to the built-in defaults)"
+}
+
 config_set() {
     local key="$1" val="$2"
     if [[ -z "$key" || $# -lt 2 ]]; then
         echo -e "${R}Usage:${NC} milog config set <KEY> <VALUE>"
         return 1
+    fi
+    if [[ "$_CFG_ARRAY_KEYS" == *" $key "* ]]; then
+        _cfg_set_array "$key" "$val"
+        return
     fi
     # Integers stay bare; everything else is double-quoted.
     local quoted
@@ -307,6 +335,13 @@ config_validate() {
                 warnings=$((warnings+1))
             fi
         done < "$MILOG_CONFIG"
+        local ak
+        for ak in $_CFG_ARRAY_KEYS; do
+            if grep -qE "^[[:space:]]*${ak}=[^(]" "$MILOG_CONFIG"; then
+                echo -e "  ${R}err${NC}   $ak is a list but is set as a string; re-run: milog config set $ak \"<paths>\""
+                errors=$((errors+1))
+            fi
+        done
     fi
 
     local v

@@ -17,9 +17,8 @@ mode_probes() {
                 while IFS= read -r line; do
                     printf '%b[%s]%b %s\n' "$col" "$label" "$NC" "$(_tty_safe <<< "$line")"
                     # Dedup with exploits, which often matches the same scanner line.
-                    fp=$(alert_fingerprint_from_line "$line")
-                    if alert_should_fire "probe:$app" \
-                       && alert_fingerprint_fresh "$fp"; then
+                    fp=$(alert_fingerprint_from_line "$line"); [[ -n "$fp" ]] && fp="$app:$fp"
+                    if alert_should_fire "probe:$app" "$fp"; then
                         alert_fire "Probe traffic: $app" "$(_alert_fence "${line:0:1800}")$(cti_alert_note "${line%% *}")" 15844367 "probe:$app" "${line%% *}" &
                     fi
                 done
