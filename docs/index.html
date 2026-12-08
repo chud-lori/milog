@@ -186,6 +186,11 @@
   .copy[data-done="1"] { color: var(--accent); }
 
   .hero .alt { color: var(--fg-3); font-size: 13.5px; margin: 0; }
+  .promo { margin: 32px 0 0; }
+  .promo video {
+    display: block; width: 100%; height: auto; aspect-ratio: 16 / 9;
+    background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--r-md);
+  }
 
   /* ---------- shared section furniture ---------- */
 
@@ -406,7 +411,7 @@
     </p>
 
     <p class="meta-row">
-      <span>v0.6.0</span>
+      <span>v0.9.2</span>
       <span>MIT, single file</span>
       <span>bash 4+, Linux</span>
       <span>apt / dnf / yum / pacman / apk</span>
@@ -419,6 +424,14 @@
     <p class="alt">
       Prefer to read it first? <a href="https://github.com/chud-lori/milog/blob/main/install.sh">install.sh</a> is plain bash. It runs on Linux only and exits on any other OS before installing anything.
     </p>
+
+    <figure class="promo">
+      <video id="promo" controls muted loop playsinline preload="metadata"
+             poster="media/milog-promo-poster.jpg"
+             aria-label="54-second MiLog overview: Discord alerts, one alert per 5xx storm, eBPF process alerts, terminal and web dashboards">
+        <source src="media/milog-promo.mp4" type="video/mp4">
+      </video>
+    </figure>
   </div>
 </div>
 
@@ -921,6 +934,14 @@ sudo journalctl -u milog-probe.service -f</code></pre>
 </footer>
 
 <script>
+  // Plays muted on load; the controls unmute it. Left paused for reduced motion.
+  (function () {
+    var v = document.getElementById('promo');
+    if (!v || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    var p = v.play();
+    if (p && p.catch) p.catch(function () {});
+  })();
+
   // Theme. The toggle has to beat the OS preference in both directions, so the
   // choice is written to the root element and remembered.
   (function () {
