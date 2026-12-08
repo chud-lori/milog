@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"syscall"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -19,11 +20,32 @@ import (
 	"github.com/cilium/ebpf/rlimit"
 )
 
+// cgroupRoots are where the unified hierarchy mounts on pure-v2 and hybrid hosts.
+var cgroupRoots = []string{"/sys/fs/cgroup", "/sys/fs/cgroup/unified"}
+
+// milogUnitByCgroupID returns the milog unit whose cgroup directory inode is id, or "".
+// Stat runs per event because a unit restart recreates its cgroup with a new inode.
+func milogUnitByCgroupID(id uint64) string {
+	if id == 0 {
+		return ""
+	}
+	for unit := range milogUnitCgroups {
+		for _, root := range cgroupRoots {
+			var st syscall.Stat_t
+			if syscall.Stat(root+unit, &st) == nil && st.Ino == id {
+				return unit
+			}
+		}
+	}
+	return ""
+}
+
 //go:embed bpf/file.bpf.o
 var fileBpfObj []byte
 
 // fileRawEvent must match struct file_event in file.bpf.c.
 type fileRawEvent struct {
+	CgroupID uint64
 	PID      uint32
 	UID      uint32
 	Flags    uint32
@@ -96,6 +118,9 @@ func RunFile(ctx context.Context, out chan<- FileEvent) error {
 			Filename: trimNul(raw.Filename[:]),
 		}
 		ev.Exe, ev.Cgroup = lookupExeCgroup(raw.PID)
+		if ev.Cgroup == "" {
+			ev.Cgroup = milogUnitByCgroupID(raw.CgroupID)
+		}
 		ev.PPID, ev.ParentComm, ev.ProcComm = lookupProc(raw.PID)
 
 		select {

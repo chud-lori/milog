@@ -1221,6 +1221,8 @@ func TestMatchFile_MilogSelfReadSilent(t *testing.T) {
 		{Comm: "stat", Exe: "/usr/bin/stat", UID: 1000, Cgroup: "/system.slice/milog.service", Filename: "/etc/shadow"},
 		{Comm: "find", Exe: "/usr/bin/find", UID: 1000, Cgroup: "/system.slice/milog.service", Filename: "/root/.ssh/authorized_keys"},
 		{Comm: "sha256sum", Exe: "/usr/lib/cargo/bin/coreutils/sha256sum", UID: 1000, Cgroup: "/system.slice/milog.service", Filename: "/etc/ssh/sshd_config"},
+		{Comm: "sha256sum", UID: 1000, Cgroup: "/system.slice/milog.service", Filename: "/etc/ssh/sshd_config"},
+		{Comm: "awk", UID: 1000, Cgroup: "/system.slice/milog.service", Filename: "/etc/sudoers"},
 	}
 	for _, ev := range cases {
 		if hits := MatchFile(ev); len(hits) != 0 {
@@ -1268,6 +1270,12 @@ func TestMatchFile_MilogSelfReadLookalikesFire(t *testing.T) {
 		}},
 		{"non-audit binary inside milog.service", FileEvent{
 			Comm: "cat", Exe: "/usr/bin/cat", UID: 1000, Cgroup: "/system.slice/milog.service", Filename: "/etc/shadow",
+		}},
+		{"exited non-audit reader inside milog.service", FileEvent{
+			Comm: "cat", UID: 1000, Cgroup: "/system.slice/milog.service", Filename: "/etc/shadow",
+		}},
+		{"exited root reader inside milog.service", FileEvent{
+			Comm: "awk", UID: 0, Cgroup: "/system.slice/milog.service", Filename: "/etc/shadow",
 		}},
 		{"binary renamed milog under /tmp", FileEvent{
 			Comm: "milog", Exe: "/tmp/milog", UID: 1000, Cgroup: "/user.slice/user-1000.slice/session-1.scope", Filename: "/etc/shadow",

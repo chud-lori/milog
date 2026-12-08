@@ -133,8 +133,8 @@ func RunNet(ctx context.Context, out chan<- NetEvent) error {
 	}
 }
 
-// lookupExeCgroup returns ("", "") for whatever is gone, which
-// isMilogDelivery and isMilogSelfRead treat as not milog's.
+// lookupExeCgroup returns ("", "") for whatever is gone, which isMilogDelivery
+// treats as not milog's; file events fall back to the cgroup ID BPF recorded.
 func lookupExeCgroup(pid uint32) (exe, cgroup string) {
 	dir := "/proc/" + strconv.FormatUint(uint64(pid), 10)
 	exe, _ = os.Readlink(dir + "/exe")

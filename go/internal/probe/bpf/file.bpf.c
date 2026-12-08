@@ -36,6 +36,7 @@
 // Userspace mirrors this layout exactly. Keep field order + sizes in
 // sync with go/internal/probe/file_linux.go's `fileRawEvent` struct.
 struct file_event {
+    __u64 cgroup_id; // first so Go's unpadded binary.Read sees the same offsets
     __u32 pid;
     __u32 uid;
     __u32 flags;     // openat flags (O_RDONLY etc.)
@@ -92,6 +93,8 @@ int handle_openat(struct trace_event_raw_sys_enter_min *ctx)
         return 0;   // ring full — userspace fell behind, drop.
     }
 
+    // Recorded here because short-lived readers are gone before userspace can read /proc/<pid>/cgroup.
+    e->cgroup_id = bpf_get_current_cgroup_id();
     e->pid   = bpf_get_current_pid_tgid() >> 32;
     e->uid   = bpf_get_current_uid_gid() & 0xffffffff;
     e->flags = (__u32)ctx->args[2];
