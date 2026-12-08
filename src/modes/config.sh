@@ -157,7 +157,7 @@ _cfg_set_array() {
     # A plain KEY="..." line from older versions only replaced element 0; drop it.
     if [[ -f "$MILOG_CONFIG" ]] && grep -qE "^[[:space:]]*${key}=[^(]" "$MILOG_CONFIG"; then
         local tmp; tmp=$(mktemp)
-        grep -vE "^[[:space:]]*${key}=[^(]" "$MILOG_CONFIG" > "$tmp" && mv "$tmp" "$MILOG_CONFIG"
+        awk -v re="^[[:space:]]*${key}=[^(]" '$0 !~ re' "$MILOG_CONFIG" > "$tmp" && mv "$tmp" "$MILOG_CONFIG"
         echo -e "${Y}Removed${NC} old string-form ${key}= line (it never worked as a list)"
     fi
     _cfg_write_line "$line"
