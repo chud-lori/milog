@@ -702,7 +702,7 @@ alert_should_fire() {
     mkdir -p "$ALERT_STATE_DIR" 2>/dev/null || return 1
     # The daemon and an interactive mode can race the read-check-write; serialise it when flock exists.
     if command -v flock >/dev/null 2>&1 \
-       && exec {lockfd}>>"$ALERT_STATE_DIR/alerts.lock" 2>/dev/null; then
+       && { exec {lockfd}>>"$ALERT_STATE_DIR/alerts.lock"; } 2>/dev/null; then
         flock -w 5 "$lockfd" 2>/dev/null
         _alert_gate "$key" "$fp"; rc=$?
         exec {lockfd}>&-
