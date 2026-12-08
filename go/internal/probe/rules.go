@@ -719,6 +719,11 @@ func isMilogSelfRead(e FileEvent) bool {
 	if _, ok := milogUnitCgroups[e.Cgroup]; !ok {
 		return false
 	}
+	// An exited reader has no /proc/<pid>/exe; its unit was already matched by the cgroup ID BPF captured.
+	if e.Exe == "" {
+		_, audit := milogAuditExes[e.Comm]
+		return audit
+	}
 	for _, dir := range []string{"/usr/bin/", "/bin/", "/usr/lib/cargo/bin/coreutils/"} {
 		if name, ok := strings.CutPrefix(e.Exe, dir); ok {
 			_, audit := milogAuditExes[name]
