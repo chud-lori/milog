@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# MILOG_VERSION=v0.8.3-71-ga2eb685-dirty
-# MILOG_BUILT=2026-11-26T10:10:52Z
+# MILOG_VERSION=v0.9.0
+# MILOG_BUILT=2026-12-08T06:37:02Z
 # MiLog — nginx + system monitor.
 set -euo pipefail
 
