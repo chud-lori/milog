@@ -696,16 +696,37 @@ _alert_destinations_status() {
 }
 
 # Returns 0 and stamps alerts.state when $1 hasn't fired within ALERT_COOLDOWN, else 1.
+# With a fingerprint in $2, both gates must pass before either is stamped, so a deduped hit doesn't start the cooldown.
 alert_should_fire() {
-    local key="$1"
-    local state_file="$ALERT_STATE_DIR/alerts.state"
-    local now last tmp
+    local key="$1" fp="${2:-}" lockfd rc
     mkdir -p "$ALERT_STATE_DIR" 2>/dev/null || return 1
+    # The daemon and an interactive mode can race the read-check-write; serialise it when flock exists.
+    if command -v flock >/dev/null 2>&1 \
+       && { exec {lockfd}>>"$ALERT_STATE_DIR/alerts.lock"; } 2>/dev/null; then
+        flock -w 5 "$lockfd" 2>/dev/null
+        _alert_gate "$key" "$fp"; rc=$?
+        exec {lockfd}>&-
+        return "$rc"
+    fi
+    _alert_gate "$key" "$fp"
+}
+
+_alert_gate() {
+    local key="$1" fp="$2"
+    local state_file="$ALERT_STATE_DIR/alerts.state"
+    local now last
     now=$(date +%s)
     last=$(awk -v k="$key" -F'\t' '$1==k {print $2; exit}' "$state_file" 2>/dev/null)
     if [[ -n "$last" ]] && (( now - last < ALERT_COOLDOWN )); then
         return 1
     fi
+    alert_fingerprint_fresh "$fp" || return 1
+    _alert_stamp_key "$key" "$now"
+    return 0
+}
+
+_alert_stamp_key() {
+    local key="$1" now="$2" state_file="$ALERT_STATE_DIR/alerts.state" tmp
     # mktemp, not $$: daemon watchers are subshells that share the parent's $$.
     tmp=$(mktemp "$ALERT_STATE_DIR/alerts.state.tmp.XXXXXX" 2>/dev/null) || return 1
     {
@@ -717,7 +738,7 @@ alert_should_fire() {
 }
 
 # Cross-rule dedup: one log line can match both exploits and probes, so the fingerprint gets one alert per ALERT_DEDUP_WINDOW.
-# Call after alert_should_fire so quiet servers never touch alerts.fingerprints.
+# Pass it as alert_should_fire's second argument rather than calling this after it.
 alert_fingerprint_fresh() {
     local fp="$1"
     [[ -n "$fp" ]] || return 0   # no fingerprint → pass through, dedup opt-in

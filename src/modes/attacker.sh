@@ -140,9 +140,26 @@ mode_attacker() {
 
     # Rough path-substring buckets, close to but not identical to _exploit_category.
     echo -e "\n  ${W}classification${NC}"
+    # Decode %XX first: nginx logs the encoded request, so %3Cscript would otherwise read as normal.
     awk -F'\t' '
+        function udec(s,    out, i, c, h) {
+            out = ""
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                h = substr(s, i + 1, 2)
+                if (c == "%" && h ~ /^[0-9a-f][0-9a-f]$/) {
+                    c = sprintf("%c", (index("0123456789abcdef", substr(h, 1, 1)) - 1) * 16 + index("0123456789abcdef", substr(h, 2, 1)) - 1)
+                    i += 2
+                } else if (c == "+") {
+                    c = " "
+                }
+                out = out c
+            }
+            return out
+        }
         {
             low = tolower($2)
+            low = low " " udec(low)
             cat = "normal"
             if      (low ~ /\/\.env|\/\.git|\/\.aws|\/\.ssh|\/\.htpasswd|\/\.htaccess/) cat = "dotfile"
             else if (low ~ /wp-admin|wp-login|wp-content|xmlrpc|wordpress/) cat = "wordpress"
