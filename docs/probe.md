@@ -150,11 +150,12 @@ covers the obvious system tools (`sshd`, `sudo`, `systemd*`, `mandb`,
 `logrotate`, `apt`, `dpkg`, `unattended-upgr`, etc.). Add your own
 noisy-but-benign readers with the env var below.
 
-Edit the unit's `Environment=MILOG_PROBE_FILE_ALLOWLIST=…` line:
+Add them to `/etc/milog/probe.env`, which updates and reinstalls never
+touch:
 
 ```bash
-sudoedit /etc/systemd/system/milog-probe.service
-sudo systemctl daemon-reload && sudo systemctl restart milog-probe.service
+sudoedit /etc/milog/probe.env     # MILOG_PROBE_FILE_ALLOWLIST_EXTRA=YDService,YDLive
+sudo systemctl restart milog-probe.service
 ```
 
 Default list (set at install time, replaceable as a comma-separated
@@ -170,10 +171,16 @@ pam_unix,nscd,nslcd,sssd,
 ps,runc,runc:[2:INIT],watchtower,whoami
 ```
 
-The `MILOG_PROBE_FILE_ALLOWLIST` env var **replaces** (does not extend)
-the default — paste the whole list and add to it. The same applies to
-`MILOG_PROBE_NET_ALLOWLIST` (CIDRs + bare ports) and the kmod /
-syscall / bpf-load allowlists.
+`MILOG_PROBE_FILE_ALLOWLIST_EXTRA` and `MILOG_PROBE_NET_ALLOWLIST_EXTRA`
+append to the defaults, so new defaults in later releases still apply.
+`MILOG_PROBE_FILE_ALLOWLIST` and `MILOG_PROBE_NET_ALLOWLIST` **replace**
+the default; use them only to drop a default entry. The kmod, syscall and
+bpf-load allowlists only have the replacing form.
+
+The first `install-service` that creates `probe.env` moves the allowlist
+entries an older unit carried into it, so upgrading keeps them. Passing
+`MILOG_PROBE_*_ALLOWLIST*` vars to `install-service` only seeds a new
+file; once it exists, edit it instead.
 
 An entry in the file, ptrace, kmod or bpf-load allowlist matches either
 the thread name or its process name. Multi-threaded agents name their
@@ -247,8 +254,8 @@ cgroup to check and alerts too, so a busy host can still show the odd one.
 
 `milog` and `milog-probe` are no longer in the default allowlist: a process
 name is easy to fake, and the checks above cover milog's own reads. A unit
-installed by an older version still lists them, so rerun
-`sudo milog probe install-service` after upgrading.
+installed by an older version still lists them; the next
+`sudo milog probe install-service` drops them.
 
 The syscall-rate rule skips the probe by its process id, not its name,
 so another process named `milog-probe` is still measured.
@@ -280,8 +287,9 @@ jq -c 'select(.hits != null and (.hits | length) > 0)' /tmp/probe.jsonl
 
 ## Env vars
 
-All probe-side knobs are read from the systemd unit's `Environment=`
-lines. To change one: `sudoedit` the unit, `daemon-reload`, restart.
+The unit sets the defaults with `Environment=` lines; any var in
+`/etc/milog/probe.env` overrides them. To change one: `sudoedit
+/etc/milog/probe.env`, then restart the probe.
 
 | Var                              | Default                                       | Effect                                                       |
 | -------------------------------- | --------------------------------------------- | ------------------------------------------------------------ |
@@ -289,6 +297,7 @@ lines. To change one: `sudoedit` the unit, `daemon-reload`, restart.
 | `MILOG_CONFIG`                   | `$HOME/.config/milog/config.sh`               | Bash-side config the probe-spawned milog reads               |
 | `MILOG_PROBE_ALERT_USER`         | (unset → alerts run as root)                  | User the probe-spawned milog runs as. Without it, milog running as root only sources a root-owned, non-group/other-writable `MILOG_CONFIG`. |
 | `MILOG_PROBE_FILE_ALLOWLIST`     | conservative system-tools list                | Comma-separated `comm` names exempt from `file:sensitive_read` |
+| `MILOG_PROBE_FILE_ALLOWLIST_EXTRA` / `MILOG_PROBE_NET_ALLOWLIST_EXTRA` | (unset) | Entries appended to the file or net allowlist |
 | `MILOG_PROBE_FILE_SENSITIVE`     | `/etc/shadow`, `/etc/sudoers`, `/root/.ssh/`, etc. (`/etc/passwd` on writes only) | Comma-separated paths the probe watches; replaces the defaults |
 | `MILOG_PROBE_NET_ALLOWLIST`      | loopback + private CIDRs + DNS / NTP          | CIDR list + bare port (`:53`) entries; CIDR+port (`10.0.0.0/8:443`) supported |
 | `MILOG_PROBE_PTRACE_DEBUGGERS`   | `gdb,lldb,strace,…`                           | Allowlist of legitimate ptracers (replaces, not extends)     |

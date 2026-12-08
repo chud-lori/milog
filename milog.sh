@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# MILOG_VERSION=v0.9.0
-# MILOG_BUILT=2026-12-08T06:37:02Z
+# MILOG_VERSION=v0.9.1-1-g6850f94
+# MILOG_BUILT=2026-12-08T07:05:17Z
 # MiLog — nginx + system monitor.
 set -euo pipefail
 
@@ -7533,6 +7533,12 @@ mode_patterns_list() {
 # ==============================================================================
 
 _PROBE_SYSTEMD_UNIT="/etc/systemd/system/milog-probe.service"
+# Host settings live here so a unit refresh never resets them.
+_PROBE_ENV_FILE="/etc/milog/probe.env"
+# Bump when _probe_unit changes so `milog update` knows to suggest a refresh.
+_PROBE_UNIT_TEMPLATE=2
+# Dropped from any migrated allowlist: a process name is easy to fake.
+_PROBE_RETIRED_COMMS="milog,milog-probe"
 
 # File-probe comm allowlist written into the unit; override with MILOG_PROBE_FILE_ALLOWLIST at install time.
 _PROBE_DEFAULT_FILE_ALLOWLIST="sshd,sshd-session,sshd-socket-gen,sudo,su,login,getty,agetty,cron,crond,anacron,systemd,systemd-logind,systemd-userdb,systemd-tmpfile,systemd-resolve,systemd-udevd,auditd,audisp-syslog,adduser,useradd,usermod,userdel,chpasswd,passwd,chage,visudo,pam_unix,nscd,nslcd,sssd,ps,runc,runc:[2:INIT],watchtower,whoami"
@@ -7622,6 +7628,7 @@ disk for the systemd unit to start. Pick one:
 # Args: probe_bin target_user target_home target_config file_allowlist caps net_allowlist
 _probe_unit() {
     cat <<EOF
+# milog-probe unit template ${_PROBE_UNIT_TEMPLATE}
 [Unit]
 Description=MiLog eBPF probe (exec / file / net / ptrace / kmod / retrans / syscall-rate / bpf-load)
 Documentation=https://github.com/chud-lori/milog
@@ -7640,6 +7647,8 @@ Environment=HOME=${3}
 Environment=MILOG_CONFIG=${4}
 Environment=MILOG_PROBE_FILE_ALLOWLIST=${5}
 Environment=MILOG_PROBE_NET_ALLOWLIST=${7}
+# Host-specific allowlists; overrides the defaults above and survives reinstalls.
+EnvironmentFile=-${_PROBE_ENV_FILE}
 # Alerts run as this user so their config and hooks never execute as root.
 Environment=MILOG_PROBE_ALERT_USER=${2}
 
@@ -7660,6 +7669,87 @@ SystemCallArchitectures=native
 [Install]
 WantedBy=multi-user.target
 EOF
+}
+
+# Prints the entries of list $1 that are not in list $2, comma-separated, skipping $3.
+_probe_list_minus() {
+    local -A drop=()
+    local e out=""
+    local -a items
+    IFS=, read -ra items <<< "$2,$3"
+    for e in "${items[@]}"; do [[ -n "$e" ]] && drop[$e]=1; done
+    IFS=, read -ra items <<< "$1"
+    for e in "${items[@]}"; do
+        [[ -z "$e" || -n "${drop[$e]:-}" ]] && continue
+        out+="${out:+,}$e"
+    done
+    printf '%s' "$out"
+}
+
+# Turns the allowlists an older unit baked in into probe.env lines, so the first
+# refresh keeps them. Superset of the defaults: only the additions move over.
+_probe_env_from_unit() {
+    local unit="$1" line key val defaults extra missing retired
+    while IFS= read -r line; do
+        [[ "$line" == Environment=MILOG_PROBE_* ]] || continue
+        line=${line#Environment=}
+        key=${line%%=*} val=${line#*=}
+        case "$key" in
+            MILOG_PROBE_ALERT_USER) continue ;;
+            MILOG_PROBE_FILE_ALLOWLIST) defaults=$_PROBE_DEFAULT_FILE_ALLOWLIST retired=$_PROBE_RETIRED_COMMS ;;
+            MILOG_PROBE_NET_ALLOWLIST)  defaults=$_PROBE_DEFAULT_NET_ALLOWLIST retired="" ;;
+            *) printf '%s=%s\n' "$key" "$val"; continue ;;
+        esac
+        missing=$(_probe_list_minus "$defaults" "$val" "")
+        if [[ -n "$missing" ]]; then
+            printf '%s=%s\n' "$key" "$(_probe_list_minus "$val" "" "$retired")"
+        else
+            extra=$(_probe_list_minus "$val" "$defaults" "$retired")
+            [[ -n "$extra" ]] && printf '%s_EXTRA=%s\n' "$key" "$extra"
+        fi
+    done < "$unit"
+    return 0
+}
+
+# Lines for a new probe.env from the MILOG_PROBE_* allowlist vars passed to install-service.
+_probe_env_from_vars() {
+    local key
+    for key in MILOG_PROBE_FILE_ALLOWLIST MILOG_PROBE_FILE_ALLOWLIST_EXTRA \
+               MILOG_PROBE_NET_ALLOWLIST MILOG_PROBE_NET_ALLOWLIST_EXTRA; do
+        [[ -n "${!key:-}" ]] || continue
+        # A newline would add arbitrary lines to a root service's environment.
+        if [[ "${!key}" == *$'\n'* ]]; then
+            echo -e "${R}${key} contains a newline; not writing it${NC}" >&2
+            continue
+        fi
+        printf '%s=%s\n' "$key" "${!key}"
+    done
+    return 0
+}
+
+# Creates probe.env once, from the passed vars or the current unit; never rewrites it.
+_probe_env_ensure() {
+    local body
+    if [[ -e "$_PROBE_ENV_FILE" ]]; then
+        if [[ -n "$(_probe_env_from_vars)" ]]; then
+            echo -e "${Y}note: ${_PROBE_ENV_FILE} already exists, so the MILOG_PROBE_* allowlist vars you passed were ignored${NC}" >&2
+            echo -e "${D}  edit it instead:  sudoedit ${_PROBE_ENV_FILE}${NC}" >&2
+        fi
+        return 0
+    fi
+    body=$(_probe_env_from_vars)
+    if [[ -z "$body" && -f "$_PROBE_SYSTEMD_UNIT" ]]; then
+        body=$(_probe_env_from_unit "$_PROBE_SYSTEMD_UNIT")
+        [[ -n "$body" ]] && echo -e "${G}✓${NC} moved this host's allowlists from the old unit into ${_PROBE_ENV_FILE}"
+    fi
+    mkdir -p -m 0755 "$(dirname "$_PROBE_ENV_FILE")" || return 1
+    {
+        echo "# milog-probe host settings. Kept across updates and reinstalls."
+        echo "# *_EXTRA appends to the defaults; MILOG_PROBE_FILE_ALLOWLIST / _NET_ALLOWLIST replace them."
+        echo "# Apply with: sudo systemctl restart milog-probe"
+        if [[ -n "$body" ]]; then printf '%s\n' "$body"; fi
+    } > "$_PROBE_ENV_FILE" || return 1
+    chmod 0644 "$_PROBE_ENV_FILE"
 }
 
 _probe_service_install() {
@@ -7702,13 +7792,6 @@ _probe_service_install() {
         echo -e "${D}    milog config set DISCORD_WEBHOOK \"https://...\"${NC}" >&2
     fi
 
-    # _ALLOWLIST replaces the default wholesale; _ALLOWLIST_EXTRA appends host-specific
-    # entries (e.g. a cloud agent's comm, a CDN CIDR) without re-listing the default.
-    local allowlist="${MILOG_PROBE_FILE_ALLOWLIST:-$_PROBE_DEFAULT_FILE_ALLOWLIST}"
-    [[ -n "${MILOG_PROBE_FILE_ALLOWLIST_EXTRA:-}" ]] && allowlist="${allowlist},${MILOG_PROBE_FILE_ALLOWLIST_EXTRA}"
-    local net_allowlist="${MILOG_PROBE_NET_ALLOWLIST:-$_PROBE_DEFAULT_NET_ALLOWLIST}"
-    [[ -n "${MILOG_PROBE_NET_ALLOWLIST_EXTRA:-}" ]] && net_allowlist="${net_allowlist},${MILOG_PROBE_NET_ALLOWLIST_EXTRA}"
-
     # The probe exits once every program fails to load, so a unit here would only crash-loop.
     local check_out check_rc=0
     check_out=$("$probe_bin" --check 2>&1) || check_rc=$?
@@ -7727,8 +7810,9 @@ _probe_service_install() {
     local caps="CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_SETUID CAP_SETGID"
     _probe_kernel_before_5_8 && caps="$caps CAP_SYS_ADMIN"
 
-    _probe_unit "$probe_bin" "$target_user" "$target_home" "$target_config" "$allowlist" "$caps" "$net_allowlist" \
-        > "$_PROBE_SYSTEMD_UNIT"
+    _probe_env_ensure || { echo -e "${R}could not write ${_PROBE_ENV_FILE}${NC}" >&2; return 1; }
+    _probe_unit "$probe_bin" "$target_user" "$target_home" "$target_config" \
+        "$_PROBE_DEFAULT_FILE_ALLOWLIST" "$caps" "$_PROBE_DEFAULT_NET_ALLOWLIST" > "$_PROBE_SYSTEMD_UNIT"
 
     echo -e "${G}✓${NC} wrote $_PROBE_SYSTEMD_UNIT"
 
@@ -7754,8 +7838,8 @@ ${W}milog-probe.service${NC} installed and running.
     sudo milog probe uninstall-service             ${D}# remove the unit${NC}
 
   ${W}retune the allowlists:${NC}
-    sudoedit ${_PROBE_SYSTEMD_UNIT}                 ${D}# MILOG_PROBE_FILE_ALLOWLIST (comms) / MILOG_PROBE_NET_ALLOWLIST (dest CIDRs)${NC}
-    sudo systemctl daemon-reload && sudo systemctl restart milog-probe.service
+    sudoedit ${_PROBE_ENV_FILE}                     ${D}# MILOG_PROBE_FILE_ALLOWLIST_EXTRA (comms) / MILOG_PROBE_NET_ALLOWLIST_EXTRA (dest CIDRs)${NC}
+    sudo systemctl restart milog-probe.service
 
 "
 }
@@ -7776,6 +7860,7 @@ _probe_service_uninstall() {
         rm -f "$_PROBE_SYSTEMD_UNIT"
         systemctl daemon-reload 2>/dev/null || true
         echo -e "${G}✓${NC} milog-probe.service stopped, disabled, removed"
+        [[ -f "$_PROBE_ENV_FILE" ]] && echo -e "${D}kept ${_PROBE_ENV_FILE}; delete it to reset the allowlists${NC}"
     else
         echo -e "${D}no unit at $_PROBE_SYSTEMD_UNIT${NC}"
     fi
@@ -9419,8 +9504,14 @@ mode_update() {
     if systemctl is-active --quiet milog-probe.service 2>/dev/null; then
         echo "  restart the probe:   sudo systemctl restart milog-probe"
     fi
+    # The template number comes from the new bundle; this process still runs the old one.
+    local new_tpl cur_tpl
     if [[ -f "$_PROBE_SYSTEMD_UNIT" ]]; then
-        echo "  refresh the probe unit for this version:  sudo milog probe install-service"
+        new_tpl=$(sed -n 's/^_PROBE_UNIT_TEMPLATE=//p' "$self" | head -n1)
+        cur_tpl=$(sed -n 's/^# milog-probe unit template //p' "$_PROBE_SYSTEMD_UNIT" | head -n1)
+        if [[ "$new_tpl" != "$cur_tpl" ]]; then
+            echo "  this version changes the probe unit; refresh it (keeps ${_PROBE_ENV_FILE}):  sudo milog probe install-service"
+        fi
     fi
 }
 # milog version: the bundle's build stamp plus the version of each companion binary found.

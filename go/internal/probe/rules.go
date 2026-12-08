@@ -420,13 +420,22 @@ func loadNetAllowlist() *netAllowlist {
 	if allowlistReady {
 		return &cachedAllowlist
 	}
-	src := os.Getenv("MILOG_PROBE_NET_ALLOWLIST")
-	if src == "" {
-		src = defaultNetAllowlist
-	}
+	src := withExtra(os.Getenv("MILOG_PROBE_NET_ALLOWLIST"), defaultNetAllowlist, os.Getenv("MILOG_PROBE_NET_ALLOWLIST_EXTRA"))
 	cachedAllowlist = parseNetAllowlist(src)
 	allowlistReady = true
 	return &cachedAllowlist
+}
+
+// withExtra appends a host's _EXTRA entries to the override, or to the default when there is none.
+func withExtra(override, def, extra string) string {
+	base := override
+	if strings.TrimSpace(base) == "" {
+		base = def
+	}
+	if strings.TrimSpace(extra) == "" {
+		return base
+	}
+	return base + "," + extra
 }
 
 // parseNetAllowlist takes comma-separated `:port`, `cidr` or `cidr:port`
@@ -631,7 +640,9 @@ func loadFileRules() *fileRules {
 	}
 	cachedFileRules = parseFileRules(
 		os.Getenv("MILOG_PROBE_FILE_SENSITIVE"),
-		os.Getenv("MILOG_PROBE_FILE_ALLOWLIST"),
+		withExtra(os.Getenv("MILOG_PROBE_FILE_ALLOWLIST"),
+			strings.Join(defaultSensitiveCommAllowlist, ","),
+			os.Getenv("MILOG_PROBE_FILE_ALLOWLIST_EXTRA")),
 	)
 	fileRulesReady = true
 	return &cachedFileRules

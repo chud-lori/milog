@@ -1289,3 +1289,42 @@ func TestMatchFile_MilogSelfReadLookalikesFire(t *testing.T) {
 		})
 	}
 }
+
+func TestAllowlistExtraAppends(t *testing.T) {
+	t.Setenv("MILOG_PROBE_FILE_ALLOWLIST", "")
+	t.Setenv("MILOG_PROBE_FILE_ALLOWLIST_EXTRA", "YDService,YDLive")
+	t.Setenv("MILOG_PROBE_NET_ALLOWLIST", "")
+	t.Setenv("MILOG_PROBE_NET_ALLOWLIST_EXTRA", "162.159.0.0/16")
+	resetFileRulesCache()
+	resetNetAllowlistCache()
+	t.Cleanup(func() { resetFileRulesCache(); resetNetAllowlistCache() })
+
+	files := loadFileRules()
+	for _, c := range []string{"sshd", "YDService", "YDLive"} {
+		if !files.commAllowed(c) {
+			t.Errorf("comm %q should be allowed with the default plus _EXTRA", c)
+		}
+	}
+	nets := loadNetAllowlist()
+	if !nets.permits("10.1.2.3", 443) {
+		t.Error("default private range dropped when _EXTRA is set")
+	}
+	if !nets.permits("162.159.1.1", 443) {
+		t.Error("_EXTRA CIDR not allowed")
+	}
+}
+
+func TestAllowlistExtraAppendsToOverride(t *testing.T) {
+	t.Setenv("MILOG_PROBE_FILE_ALLOWLIST", "sshd")
+	t.Setenv("MILOG_PROBE_FILE_ALLOWLIST_EXTRA", "YDService")
+	resetFileRulesCache()
+	t.Cleanup(resetFileRulesCache)
+
+	files := loadFileRules()
+	if !files.commAllowed("sshd") || !files.commAllowed("YDService") {
+		t.Error("override plus _EXTRA should allow both")
+	}
+	if files.commAllowed("cron") {
+		t.Error("override should still replace the default list")
+	}
+}

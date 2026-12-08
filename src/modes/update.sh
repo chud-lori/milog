@@ -237,7 +237,13 @@ mode_update() {
     if systemctl is-active --quiet milog-probe.service 2>/dev/null; then
         echo "  restart the probe:   sudo systemctl restart milog-probe"
     fi
+    # The template number comes from the new bundle; this process still runs the old one.
+    local new_tpl cur_tpl
     if [[ -f "$_PROBE_SYSTEMD_UNIT" ]]; then
-        echo "  refresh the probe unit for this version:  sudo milog probe install-service"
+        new_tpl=$(sed -n 's/^_PROBE_UNIT_TEMPLATE=//p' "$self" | head -n1)
+        cur_tpl=$(sed -n 's/^# milog-probe unit template //p' "$_PROBE_SYSTEMD_UNIT" | head -n1)
+        if [[ "$new_tpl" != "$cur_tpl" ]]; then
+            echo "  this version changes the probe unit; refresh it (keeps ${_PROBE_ENV_FILE}):  sudo milog probe install-service"
+        fi
     fi
 }
