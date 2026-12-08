@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# MILOG_VERSION=v0.9.1-1-g6850f94
-# MILOG_BUILT=2026-12-08T07:05:17Z
+# MILOG_VERSION=v0.9.2-5-g8acfee7
+# MILOG_BUILT=2026-12-08T08:38:40Z
 # MiLog — nginx + system monitor.
 set -euo pipefail
 
@@ -1073,16 +1073,37 @@ _alert_destinations_status() {
 }
 
 # Returns 0 and stamps alerts.state when $1 hasn't fired within ALERT_COOLDOWN, else 1.
+# With a fingerprint in $2, both gates must pass before either is stamped, so a deduped hit doesn't start the cooldown.
 alert_should_fire() {
-    local key="$1"
-    local state_file="$ALERT_STATE_DIR/alerts.state"
-    local now last tmp
+    local key="$1" fp="${2:-}" lockfd rc
     mkdir -p "$ALERT_STATE_DIR" 2>/dev/null || return 1
+    # The daemon and an interactive mode can race the read-check-write; serialise it when flock exists.
+    if command -v flock >/dev/null 2>&1 \
+       && { exec {lockfd}>>"$ALERT_STATE_DIR/alerts.lock"; } 2>/dev/null; then
+        flock -w 5 "$lockfd" 2>/dev/null
+        _alert_gate "$key" "$fp"; rc=$?
+        exec {lockfd}>&-
+        return "$rc"
+    fi
+    _alert_gate "$key" "$fp"
+}
+
+_alert_gate() {
+    local key="$1" fp="$2"
+    local state_file="$ALERT_STATE_DIR/alerts.state"
+    local now last
     now=$(date +%s)
     last=$(awk -v k="$key" -F'\t' '$1==k {print $2; exit}' "$state_file" 2>/dev/null)
     if [[ -n "$last" ]] && (( now - last < ALERT_COOLDOWN )); then
         return 1
     fi
+    alert_fingerprint_fresh "$fp" || return 1
+    _alert_stamp_key "$key" "$now"
+    return 0
+}
+
+_alert_stamp_key() {
+    local key="$1" now="$2" state_file="$ALERT_STATE_DIR/alerts.state" tmp
     # mktemp, not $$: daemon watchers are subshells that share the parent's $$.
     tmp=$(mktemp "$ALERT_STATE_DIR/alerts.state.tmp.XXXXXX" 2>/dev/null) || return 1
     {
@@ -1094,7 +1115,7 @@ alert_should_fire() {
 }
 
 # Cross-rule dedup: one log line can match both exploits and probes, so the fingerprint gets one alert per ALERT_DEDUP_WINDOW.
-# Call after alert_should_fire so quiet servers never touch alerts.fingerprints.
+# Pass it as alert_should_fire's second argument rather than calling this after it.
 alert_fingerprint_fresh() {
     local fp="$1"
     [[ -n "$fp" ]] || return 0   # no fingerprint → pass through, dedup opt-in
@@ -2946,9 +2967,26 @@ mode_attacker() {
 
     # Rough path-substring buckets, close to but not identical to _exploit_category.
     echo -e "\n  ${W}classification${NC}"
+    # Decode %XX first: nginx logs the encoded request, so %3Cscript would otherwise read as normal.
     awk -F'\t' '
+        function udec(s,    out, i, c, h) {
+            out = ""
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                h = substr(s, i + 1, 2)
+                if (c == "%" && h ~ /^[0-9a-f][0-9a-f]$/) {
+                    c = sprintf("%c", (index("0123456789abcdef", substr(h, 1, 1)) - 1) * 16 + index("0123456789abcdef", substr(h, 2, 1)) - 1)
+                    i += 2
+                } else if (c == "+") {
+                    c = " "
+                }
+                out = out c
+            }
+            return out
+        }
         {
             low = tolower($2)
+            low = low " " udec(low)
             cat = "normal"
             if      (low ~ /\/\.env|\/\.git|\/\.aws|\/\.ssh|\/\.htpasswd|\/\.htaccess/) cat = "dotfile"
             else if (low ~ /wp-admin|wp-login|wp-content|xmlrpc|wordpress/) cat = "wordpress"
@@ -5602,6 +5640,7 @@ _cfg_read_logs() {
 
 _cfg_write_line() {
     local line="$1" key="${1%%=*}"
+    key="${key//+/[+]}"
     _cfg_ensure_dir || return 1
     [[ -e "$MILOG_CONFIG" ]] || : > "$MILOG_CONFIG"
     if grep -qE "^[[:space:]]*${key}=" "$MILOG_CONFIG" 2>/dev/null; then
@@ -5723,11 +5762,38 @@ config_path() {
     echo "$MILOG_CONFIG"
 }
 
+# Audit watchlists are bash arrays; `set` appends to the defaults instead of overwriting element 0 with a string.
+_CFG_ARRAY_KEYS=" AUDIT_FIM_PATHS AUDIT_PERSISTENCE_PATHS AUDIT_ACCOUNTS_PATHS AUDIT_YARA_PATHS "
+
+_cfg_set_array() {
+    local key="$1" val="$2" w line
+    local -a words
+    read -r -a words <<< "$val"
+    line="${key}+=("
+    for w in "${words[@]}"; do
+        printf -v w '%q' "$w"
+        line+="$w "
+    done
+    line="${line% })"
+    # A plain KEY="..." line from older versions only replaced element 0; drop it.
+    if [[ -f "$MILOG_CONFIG" ]] && grep -qE "^[[:space:]]*${key}=[^(]" "$MILOG_CONFIG"; then
+        local tmp; tmp=$(mktemp)
+        awk -v re="^[[:space:]]*${key}=[^(]" '$0 !~ re' "$MILOG_CONFIG" > "$tmp" && mv "$tmp" "$MILOG_CONFIG"
+        echo -e "${Y}Removed${NC} old string-form ${key}= line (it never worked as a list)"
+    fi
+    _cfg_write_line "$line"
+    echo -e "${G}Set${NC} ${line} in $MILOG_CONFIG (added to the built-in defaults)"
+}
+
 config_set() {
     local key="$1" val="$2"
     if [[ -z "$key" || $# -lt 2 ]]; then
         echo -e "${R}Usage:${NC} milog config set <KEY> <VALUE>"
         return 1
+    fi
+    if [[ "$_CFG_ARRAY_KEYS" == *" $key "* ]]; then
+        _cfg_set_array "$key" "$val"
+        return
     fi
     # Integers stay bare; everything else is double-quoted.
     local quoted
@@ -5890,6 +5956,13 @@ config_validate() {
                 warnings=$((warnings+1))
             fi
         done < "$MILOG_CONFIG"
+        local ak
+        for ak in $_CFG_ARRAY_KEYS; do
+            if grep -qE "^[[:space:]]*${ak}=[^(]" "$MILOG_CONFIG"; then
+                echo -e "  ${R}err${NC}   $ak is a list but is set as a string; re-run: milog config set $ak \"<paths>\""
+                errors=$((errors+1))
+            fi
+        done
     fi
 
     local v
@@ -6885,9 +6958,8 @@ mode_exploits() {
                     printf '%b[%s]%b %b[EXPLOIT]%b %s\n' "$col" "$label" "$NC" "$R" "$NC" "$(_tty_safe <<< "$line")"
                     cat_slug=$(_exploit_category "$line")
                     # The fingerprint gate stops a second alert when probes matches the same line.
-                    fp=$(alert_fingerprint_from_line "$line")
-                    if alert_should_fire "exploit:$app:$cat_slug" \
-                       && alert_fingerprint_fresh "$fp"; then
+                    fp=$(alert_fingerprint_from_line "$line"); [[ -n "$fp" ]] && fp="$app:$fp"
+                    if alert_should_fire "exploit:$app:$cat_slug" "$fp"; then
                         alert_fire "Exploit attempt: $app / $cat_slug" "$(_alert_fence "${line:0:1800}")$(cti_alert_note "${line%% *}")" 15158332 "exploit:$app:$cat_slug" "${line%% *}" &
                     fi
                 done
@@ -7915,9 +7987,8 @@ mode_probes() {
                 while IFS= read -r line; do
                     printf '%b[%s]%b %s\n' "$col" "$label" "$NC" "$(_tty_safe <<< "$line")"
                     # Dedup with exploits, which often matches the same scanner line.
-                    fp=$(alert_fingerprint_from_line "$line")
-                    if alert_should_fire "probe:$app" \
-                       && alert_fingerprint_fresh "$fp"; then
+                    fp=$(alert_fingerprint_from_line "$line"); [[ -n "$fp" ]] && fp="$app:$fp"
+                    if alert_should_fire "probe:$app" "$fp"; then
                         alert_fire "Probe traffic: $app" "$(_alert_fence "${line:0:1800}")$(cti_alert_note "${line%% *}")" 15844367 "probe:$app" "${line%% *}" &
                     fi
                 done
