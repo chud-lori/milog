@@ -84,6 +84,25 @@ func TestExecFromTmp(t *testing.T) {
 	}
 }
 
+func TestKeyComm(t *testing.T) {
+	cases := map[string]string{
+		"sh":           "sh",
+		"\ncpu":        "_cpu",
+		"a\tb\rc\x00d": "a_b_c_d",
+		"bad\x7f":      "bad_",
+		"php-fpm8.2":   "php-fpm8.2",
+	}
+	for in, want := range cases {
+		if got := keyComm(in); got != want {
+			t.Errorf("keyComm(%q) = %q, want %q", in, got, want)
+		}
+	}
+	h, ok := matchExecFromTmp(Event{Filename: "/tmp/x", Comm: "x\ncpu\t1"})
+	if !ok || strings.ContainsAny(h.RuleKey+h.Title, "\t\r\n") {
+		t.Fatalf("control characters reached the hit: %q / %q", h.RuleKey, h.Title)
+	}
+}
+
 func TestSuidEscalation(t *testing.T) {
 	cases := []struct {
 		name string

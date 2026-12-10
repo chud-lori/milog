@@ -3,9 +3,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"
+rootcfg=""
 
 cleanup() {
     rm -rf "$tmp"
+    [[ -z "$rootcfg" ]] || rm -rf "$rootcfg"
 }
 trap cleanup EXIT
 
@@ -99,8 +101,9 @@ if [[ $EUID -eq 0 ]]; then
     [[ -e "$tmp/sourced" ]] && fail "root sourced a non-root-owned config"
     grep -q "refusing to source" "$tmp/err" || fail "no warning for an untrusted config"
 
-    rootcfg="$tmp/rootcfg"
-    mkdir -m 0755 "$rootcfg"
+    # Every directory above a config root sources must be root-owned, which rules out /tmp.
+    rootcfg=$(mktemp -d /var/lib/milog-rootcfg.XXXXXX)
+    chmod 0755 "$rootcfg"
     printf ': > %q\n' "$tmp/sourced" > "$rootcfg/config.sh"
     chmod 0644 "$rootcfg/config.sh"
     MILOG_CONFIG="$rootcfg/config.sh" "$ROOT/milog.sh" config path >/dev/null

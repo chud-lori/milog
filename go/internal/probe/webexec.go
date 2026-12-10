@@ -112,8 +112,8 @@ func matchWebTriggeredExec(e Event, rows []alertlog.Row, at time.Time, window ti
 	}
 	rule := sanitizeRequest(prev.Rule)
 	return Hit{
-		RuleKey: "process:web_triggered_exec:" + e.ParentComm + ":" + e.Comm,
-		Title:   "Web-triggered exec: " + e.ParentComm + " → " + e.Comm + " after " + rule,
+		RuleKey: "process:web_triggered_exec:" + keyComm(e.ParentComm) + ":" + keyComm(e.Comm),
+		Title:   "Web-triggered exec: " + keyComm(e.ParentComm) + " → " + keyComm(e.Comm) + " after " + rule,
 		Body: "```pid=" + uitoa(e.PID) + " ppid=" + uitoa(e.PPID) +
 			" uid=" + uitoa(e.UID) + " comm=" + e.Comm +
 			" parent=" + e.ParentComm + " exe=" + e.Filename +

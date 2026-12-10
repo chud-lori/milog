@@ -11,19 +11,22 @@ _web_token_ensure() {
     if [[ -f "$WEB_TOKEN_FILE" ]] && _web_token_read >/dev/null; then
         return 0
     fi
-    local dir; dir=$(dirname "$WEB_TOKEN_FILE")
+    local dir tmp; dir=$(dirname "$WEB_TOKEN_FILE")
     mkdir -p "$dir" 2>/dev/null || { echo -e "${R}cannot create $dir${NC}" >&2; return 1; }
+    # Written to a private temp file and renamed, so the token file is never readable by others.
+    tmp=$(umask 077 && mktemp "$dir/.web.token.XXXXXX") || { echo -e "${R}cannot write in $dir${NC}" >&2; return 1; }
     # 32 random bytes as hex; openssl is the fallback.
-    if head -c 32 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' > "$WEB_TOKEN_FILE" \
-            && [[ -s "$WEB_TOKEN_FILE" ]]; then
+    if head -c 32 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' > "$tmp" \
+            && [[ -s "$tmp" ]]; then
         :
     elif command -v openssl >/dev/null 2>&1; then
-        openssl rand -hex 32 > "$WEB_TOKEN_FILE"
+        openssl rand -hex 32 > "$tmp"
     else
+        rm -f "$tmp"
         echo -e "${R}no /dev/urandom or openssl — cannot generate token${NC}" >&2
         return 1
     fi
-    chmod 600 "$WEB_TOKEN_FILE"
+    mv -f "$tmp" "$WEB_TOKEN_FILE" || { rm -f "$tmp"; return 1; }
 }
 
 _web_pid_file() { echo "$WEB_STATE_DIR/web.pid"; }

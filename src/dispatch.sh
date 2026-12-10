@@ -313,6 +313,8 @@ case "${1:-}" in
             echo -e "${R}_internal_alert: needs <rule_key> <title> <body> [color]${NC}" >&2
             exit 1
         fi
+        # Process names are attacker-chosen; a tab or newline would forge rows in alerts.state and alerts.log.
+        set -- "${1//[[:cntrl:]]/_}" "${2//[[:cntrl:]]/_}" "${@:3}"
         # milog-probe doesn't filter bursts, so the cooldown gate stops exec floods from spamming.
         if alert_should_fire "$1"; then
             alert_fire "$2" "$3" "${4:-15158332}" "$1"

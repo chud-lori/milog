@@ -145,27 +145,43 @@ WEB_TOKEN_FILE="$HOME/.config/milog/web.token"
 
 MILOG_CONFIG="${MILOG_CONFIG:-$HOME/.config/milog/config.sh}"
 
-# True when root owns the path's directory and its resolved target (and that target's directory), none group/other-writable.
+# True when root owns the resolved target, every directory from / down to it and the given path's directory, none group/other-writable.
 _root_trusted_path() {
     local p meta real
     real=$(readlink -f -- "$1" 2>/dev/null) && [[ -n "$real" ]] || return 1
-    for p in "$(dirname "$1")" "$real" "$(dirname "$real")"; do
+    local -a chain=("$(dirname "$1")" "$real")
+    p=$real
+    while [[ $p != / ]]; do p=$(dirname "$p"); chain+=("$p"); done
+    for p in "${chain[@]}"; do
         meta=$(stat -c '%u %a' "$p" 2>/dev/null || stat -f '%u %Lp' "$p" 2>/dev/null) || return 1
         [[ "${meta%% *}" == 0 ]] && (( (8#${meta#* } & 8#022) == 0 )) || return 1
     done
 }
 
+# True when open descriptor $1 is a root-owned regular file, not group/other-writable, and is the file at trusted path $2.
+_root_trusted_fd() {
+    local meta here
+    [[ -f "/dev/fd/$1" ]] || return 1
+    meta=$(stat -L -c '%u %a %d:%i' "/dev/fd/$1" 2>/dev/null || stat -L -f '%u %Lp %d:%i' "/dev/fd/$1" 2>/dev/null) || return 1
+    here=$(stat -c '%d:%i' "$2" 2>/dev/null || stat -f '%d:%i' "$2" 2>/dev/null) || return 1
+    read -r -a meta <<< "$meta"
+    [[ "${meta[0]}" == 0 && "${meta[2]:-}" == "$here" ]] && (( (8#${meta[1]} & 8#022) == 0 )) && _root_trusted_path "$2"
+}
+
 if [[ -f "$MILOG_CONFIG" ]]; then
-    _milog_config_real=$(readlink -f -- "$MILOG_CONFIG" 2>/dev/null)
     if [[ $EUID -ne 0 ]]; then
         # shellcheck disable=SC1090
         . "$MILOG_CONFIG"
-    elif [[ -n "$_milog_config_real" ]] && _root_trusted_path "$_milog_config_real"; then
-        # Root sources the resolved file so a symlink in the chain can't be swapped after the check.
+    elif _milog_config_real=$(readlink -f -- "$MILOG_CONFIG" 2>/dev/null) && [[ -n "$_milog_config_real" ]] \
+         && { exec {_milog_config_fd}<"$_milog_config_real"; } 2>/dev/null \
+         && _root_trusted_fd "$_milog_config_fd" "$_milog_config_real"; then
+        # Root sources the checked descriptor, so swapping the path after the check can't change what runs.
         # shellcheck disable=SC1090
-        . "$_milog_config_real"
+        . "/dev/fd/$_milog_config_fd"
+        exec {_milog_config_fd}<&-
     else
-        echo "milog: running as root, refusing to source $MILOG_CONFIG (not root-owned or group/other-writable)" >&2
+        [[ -n "${_milog_config_fd:-}" ]] && exec {_milog_config_fd}<&-
+        echo "milog: running as root, refusing to source $MILOG_CONFIG (the file and every directory from / down to it must be root-owned and not group/other-writable)" >&2
     fi
 fi
 

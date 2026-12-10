@@ -79,7 +79,8 @@ _alert_record() {
     body="${body//$'\r'/ }"
     body="${body//$'\n'/ }"
     body="${body:0:300}"
-    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "${1:-unknown}" "${4:-0}" "${2:-?}" "$body" \
+    local key="${1:-unknown}" title="${2:-?}"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "${key//[[:cntrl:]]/_}" "${4:-0}" "${title//[[:cntrl:]]/_}" "$body" \
         >> "$log_file" 2>/dev/null || true
     _alert_rotate_if_big "$log_file"
 }
@@ -698,7 +699,7 @@ _alert_destinations_status() {
 # Returns 0 and stamps alerts.state when $1 hasn't fired within ALERT_COOLDOWN, else 1.
 # With a fingerprint in $2, both gates must pass before either is stamped, so a deduped hit doesn't start the cooldown.
 alert_should_fire() {
-    local key="$1" fp="${2:-}" lockfd rc
+    local key="${1//[[:cntrl:]]/_}" fp="${2:-}" lockfd rc
     mkdir -p "$ALERT_STATE_DIR" 2>/dev/null || return 1
     # The daemon and an interactive mode can race the read-check-write; serialise it when flock exists.
     if command -v flock >/dev/null 2>&1 \
@@ -726,7 +727,7 @@ _alert_gate() {
 }
 
 _alert_stamp_key() {
-    local key="$1" now="$2" state_file="$ALERT_STATE_DIR/alerts.state" tmp
+    local key="${1//[[:cntrl:]]/_}" now="$2" state_file="$ALERT_STATE_DIR/alerts.state" tmp
     # mktemp, not $$: daemon watchers are subshells that share the parent's $$.
     tmp=$(mktemp "$ALERT_STATE_DIR/alerts.state.tmp.XXXXXX" 2>/dev/null) || return 1
     {

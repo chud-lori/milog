@@ -7,7 +7,9 @@ set -euo pipefail
 
 # In pipe mode BASH_SOURCE[0] is not a real path, so the source is resolved later in resolve_script_src.
 BIN_DST="${BIN_DST:-/usr/local/bin/milog}"
-SCRIPT_URL="${MILOG_SCRIPT_URL:-https://raw.githubusercontent.com/chud-lori/milog/main/milog.sh}"
+# Empty means milog.sh comes from the checksummed release archive, with the main branch only when no release exists.
+SCRIPT_URL="${MILOG_SCRIPT_URL:-}"
+SCRIPT_URL_MAIN="https://raw.githubusercontent.com/chud-lori/milog/main/milog.sh"
 SCRIPT_SRC=""           # populated by resolve_script_src
 _CLEANUP_TMP=""         # set if we downloaded — trap removes on exit
 
@@ -174,16 +176,12 @@ _sha256() {
     fi
 }
 
-# Atomic replace of one binary. Returns non-zero when the archive isn't published; dies when it fails checksums.txt.
-_release_download_binary() {
-    local name="$1" dst_dir="$2" tag="$3" os="$4" arch="$5"
+# Downloads the release archive for tag $1 into dir $4 as a.tar.gz. Returns non-zero when it isn't published; dies when it fails checksums.txt.
+_release_fetch_archive() {
+    local tag="$1" os="$2" arch="$3" tmp="$4" name="${5:-milog}"
     local archive="milog_${tag#v}_${os}_${arch}.tar.gz"
     local base="https://github.com/${MILOG_RELEASE_REPO}/releases/download/${tag}"
     local url="${base}/${archive}"
-    local tmp
-    tmp=$(mktemp -d) || return 1
-    # shellcheck disable=SC2064
-    trap "rm -rf '$tmp'" RETURN
 
     if ! curl -fsSL --retry 2 --retry-delay 1 --max-time 60 -o "$tmp/a.tar.gz" "$url" 2>/dev/null; then
         return 1
@@ -208,6 +206,17 @@ _release_download_binary() {
         rm -rf "$tmp"
         die "${name}: checksum mismatch for ${archive} (expected ${want}, got ${got}); refusing to install"
     fi
+}
+
+# Atomic replace of one binary. Returns non-zero when the archive isn't published; dies when it fails checksums.txt.
+_release_download_binary() {
+    local name="$1" dst_dir="$2" tag="$3" os="$4" arch="$5"
+    local tmp
+    tmp=$(mktemp -d) || return 1
+    # shellcheck disable=SC2064
+    trap "rm -rf '$tmp'" RETURN
+
+    _release_fetch_archive "$tag" "$os" "$arch" "$tmp" "$name" || return 1
 
     tar -xzf "$tmp/a.tar.gz" -C "$tmp" "$name" 2>/dev/null || return 1
     [[ -f "$tmp/$name" ]] || return 1
@@ -348,6 +357,32 @@ yourself (contributor path).
 EOF
 }
 
+# milog.sh from the checksummed release archive; non-zero only when no release exists, so the caller falls back to main.
+_release_fetch_script() {
+    local os arch tag tmp
+    tag=$(_release_resolve_tag)
+    if [[ -z "$tag" ]]; then
+        warn "no release tagged yet; falling back to milog.sh from the main branch"
+        return 1
+    fi
+    os=$(_release_os_slug)
+    arch=$(_release_arch_slug)
+    # milog.sh is identical in every archive, so a platform outside the release matrix takes linux/amd64's.
+    [[ "$os" == unsupported || "$arch" == unsupported ]] && os=linux arch=amd64
+    tmp=$(mktemp -d) || die "mktemp failed"
+    _CLEANUP_TMP="$tmp"
+    trap 'rm -rf "${_CLEANUP_TMP:-}"' EXIT
+    info "Downloading milog.sh from release ${tag}"
+    _release_fetch_archive "$tag" "$os" "$arch" "$tmp" \
+        || die "could not download the ${tag} archive for ${os}/${arch}; refusing to install an unverified milog.sh"
+    if ! tar -xzf "$tmp/a.tar.gz" -C "$tmp" milog.sh 2>/dev/null || ! bash -n "$tmp/milog.sh" 2>/dev/null; then
+        die "release ${tag} archive has no usable milog.sh"
+    fi
+    # Companions then come from the same tag even if a newer release lands mid-install.
+    MILOG_RELEASE_TAG="$tag"
+    SCRIPT_SRC="$tmp/milog.sh"
+}
+
 # Local milog.sh next to this script, else a download to a temp file removed on exit.
 resolve_script_src() {
     # Under curl|bash, BASH_SOURCE[0] is a bare word like "bash"; its dirname "." would pick up a milog.sh in the caller's cwd.
@@ -365,7 +400,9 @@ resolve_script_src() {
     command -v curl >/dev/null 2>&1 \
         || die "curl not available and no local milog.sh found — install curl first"
 
-    local fetch_url="$SCRIPT_URL"
+    [[ -z "$SCRIPT_URL" ]] && _release_fetch_script && return 0
+
+    local fetch_url="${SCRIPT_URL:-$SCRIPT_URL_MAIN}"
     if [[ "$MILOG_NO_CACHE_BUST" != "1" ]]; then
         if [[ "$fetch_url" == *"?"* ]]; then
             fetch_url="${fetch_url}&t=$(date +%s)"
