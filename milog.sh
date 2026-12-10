@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# MILOG_VERSION=v0.9.2-5-g8acfee7
-# MILOG_BUILT=2026-12-08T08:38:40Z
+# MILOG_VERSION=v0.9.3-1-ge0702a8
+# MILOG_BUILT=2026-12-10T08:14:31Z
 # MiLog — nginx + system monitor.
 set -euo pipefail
 
@@ -147,27 +147,43 @@ WEB_TOKEN_FILE="$HOME/.config/milog/web.token"
 
 MILOG_CONFIG="${MILOG_CONFIG:-$HOME/.config/milog/config.sh}"
 
-# True when root owns the path's directory and its resolved target (and that target's directory), none group/other-writable.
+# True when root owns the resolved target, every directory from / down to it and the given path's directory, none group/other-writable.
 _root_trusted_path() {
     local p meta real
     real=$(readlink -f -- "$1" 2>/dev/null) && [[ -n "$real" ]] || return 1
-    for p in "$(dirname "$1")" "$real" "$(dirname "$real")"; do
+    local -a chain=("$(dirname "$1")" "$real")
+    p=$real
+    while [[ $p != / ]]; do p=$(dirname "$p"); chain+=("$p"); done
+    for p in "${chain[@]}"; do
         meta=$(stat -c '%u %a' "$p" 2>/dev/null || stat -f '%u %Lp' "$p" 2>/dev/null) || return 1
         [[ "${meta%% *}" == 0 ]] && (( (8#${meta#* } & 8#022) == 0 )) || return 1
     done
 }
 
+# True when open descriptor $1 is a root-owned regular file, not group/other-writable, and is the file at trusted path $2.
+_root_trusted_fd() {
+    local meta here
+    [[ -f "/dev/fd/$1" ]] || return 1
+    meta=$(stat -L -c '%u %a %d:%i' "/dev/fd/$1" 2>/dev/null || stat -L -f '%u %Lp %d:%i' "/dev/fd/$1" 2>/dev/null) || return 1
+    here=$(stat -c '%d:%i' "$2" 2>/dev/null || stat -f '%d:%i' "$2" 2>/dev/null) || return 1
+    read -r -a meta <<< "$meta"
+    [[ "${meta[0]}" == 0 && "${meta[2]:-}" == "$here" ]] && (( (8#${meta[1]} & 8#022) == 0 )) && _root_trusted_path "$2"
+}
+
 if [[ -f "$MILOG_CONFIG" ]]; then
-    _milog_config_real=$(readlink -f -- "$MILOG_CONFIG" 2>/dev/null)
     if [[ $EUID -ne 0 ]]; then
         # shellcheck disable=SC1090
         . "$MILOG_CONFIG"
-    elif [[ -n "$_milog_config_real" ]] && _root_trusted_path "$_milog_config_real"; then
-        # Root sources the resolved file so a symlink in the chain can't be swapped after the check.
+    elif _milog_config_real=$(readlink -f -- "$MILOG_CONFIG" 2>/dev/null) && [[ -n "$_milog_config_real" ]] \
+         && { exec {_milog_config_fd}<"$_milog_config_real"; } 2>/dev/null \
+         && _root_trusted_fd "$_milog_config_fd" "$_milog_config_real"; then
+        # Root sources the checked descriptor, so swapping the path after the check can't change what runs.
         # shellcheck disable=SC1090
-        . "$_milog_config_real"
+        . "/dev/fd/$_milog_config_fd"
+        exec {_milog_config_fd}<&-
     else
-        echo "milog: running as root, refusing to source $MILOG_CONFIG (not root-owned or group/other-writable)" >&2
+        [[ -n "${_milog_config_fd:-}" ]] && exec {_milog_config_fd}<&-
+        echo "milog: running as root, refusing to source $MILOG_CONFIG (the file and every directory from / down to it must be root-owned and not group/other-writable)" >&2
     fi
 fi
 
@@ -456,7 +472,8 @@ _alert_record() {
     body="${body//$'\r'/ }"
     body="${body//$'\n'/ }"
     body="${body:0:300}"
-    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "${1:-unknown}" "${4:-0}" "${2:-?}" "$body" \
+    local key="${1:-unknown}" title="${2:-?}"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$now" "${key//[[:cntrl:]]/_}" "${4:-0}" "${title//[[:cntrl:]]/_}" "$body" \
         >> "$log_file" 2>/dev/null || true
     _alert_rotate_if_big "$log_file"
 }
@@ -1075,7 +1092,7 @@ _alert_destinations_status() {
 # Returns 0 and stamps alerts.state when $1 hasn't fired within ALERT_COOLDOWN, else 1.
 # With a fingerprint in $2, both gates must pass before either is stamped, so a deduped hit doesn't start the cooldown.
 alert_should_fire() {
-    local key="$1" fp="${2:-}" lockfd rc
+    local key="${1//[[:cntrl:]]/_}" fp="${2:-}" lockfd rc
     mkdir -p "$ALERT_STATE_DIR" 2>/dev/null || return 1
     # The daemon and an interactive mode can race the read-check-write; serialise it when flock exists.
     if command -v flock >/dev/null 2>&1 \
@@ -1103,7 +1120,7 @@ _alert_gate() {
 }
 
 _alert_stamp_key() {
-    local key="$1" now="$2" state_file="$ALERT_STATE_DIR/alerts.state" tmp
+    local key="${1//[[:cntrl:]]/_}" now="$2" state_file="$ALERT_STATE_DIR/alerts.state" tmp
     # mktemp, not $$: daemon watchers are subshells that share the parent's $$.
     tmp=$(mktemp "$ALERT_STATE_DIR/alerts.state.tmp.XXXXXX" 2>/dev/null) || return 1
     {
@@ -2134,19 +2151,22 @@ _web_token_ensure() {
     if [[ -f "$WEB_TOKEN_FILE" ]] && _web_token_read >/dev/null; then
         return 0
     fi
-    local dir; dir=$(dirname "$WEB_TOKEN_FILE")
+    local dir tmp; dir=$(dirname "$WEB_TOKEN_FILE")
     mkdir -p "$dir" 2>/dev/null || { echo -e "${R}cannot create $dir${NC}" >&2; return 1; }
+    # Written to a private temp file and renamed, so the token file is never readable by others.
+    tmp=$(umask 077 && mktemp "$dir/.web.token.XXXXXX") || { echo -e "${R}cannot write in $dir${NC}" >&2; return 1; }
     # 32 random bytes as hex; openssl is the fallback.
-    if head -c 32 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' > "$WEB_TOKEN_FILE" \
-            && [[ -s "$WEB_TOKEN_FILE" ]]; then
+    if head -c 32 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' > "$tmp" \
+            && [[ -s "$tmp" ]]; then
         :
     elif command -v openssl >/dev/null 2>&1; then
-        openssl rand -hex 32 > "$WEB_TOKEN_FILE"
+        openssl rand -hex 32 > "$tmp"
     else
+        rm -f "$tmp"
         echo -e "${R}no /dev/urandom or openssl — cannot generate token${NC}" >&2
         return 1
     fi
-    chmod 600 "$WEB_TOKEN_FILE"
+    mv -f "$tmp" "$WEB_TOKEN_FILE" || { rm -f "$tmp"; return 1; }
 }
 
 _web_pid_file() { echo "$WEB_STATE_DIR/web.pid"; }
@@ -5630,12 +5650,20 @@ _cfg_ensure_dir() {
 # LOGS as written in the config file, ignoring script defaults; one app per line.
 _cfg_read_logs() {
     [[ -f "$MILOG_CONFIG" ]] || return 0
-    (
-        LOGS=()
-        # shellcheck disable=SC1090
-        . "$MILOG_CONFIG" 2>/dev/null || true
-        (( ${#LOGS[@]} > 0 )) && printf '%s\n' "${LOGS[@]}"
-    )
+    # Parsed, never sourced: under sudo this runs as root on a user-writable file.
+    awk '
+        !on && /^[[:space:]]*(export[[:space:]]+)?LOGS=\(/ { sub(/^[^(]*\(/, ""); on = 1; n = 0 }
+        on {
+            for (i = 1; i <= NF; i++) {
+                t = $i
+                if (t ~ /^#/) break
+                if ((j = index(t, ")"))) { t = substr(t, 1, j - 1); on = 0 }
+                gsub(/["\047]/, "", t)
+                if (t != "") v[++n] = t
+                if (!on) break
+            }
+        }
+        END { for (i = 1; i <= n; i++) print v[i] }' "$MILOG_CONFIG" 2>/dev/null || true
 }
 
 _cfg_write_line() {
@@ -10763,6 +10791,8 @@ case "${1:-}" in
             echo -e "${R}_internal_alert: needs <rule_key> <title> <body> [color]${NC}" >&2
             exit 1
         fi
+        # Process names are attacker-chosen; a tab or newline would forge rows in alerts.state and alerts.log.
+        set -- "${1//[[:cntrl:]]/_}" "${2//[[:cntrl:]]/_}" "${@:3}"
         # milog-probe doesn't filter bursts, so the cooldown gate stops exec floods from spamming.
         if alert_should_fire "$1"; then
             alert_fire "$2" "$3" "${4:-15158332}" "$1"
