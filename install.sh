@@ -153,18 +153,21 @@ _release_os_slug() {
     esac
 }
 
-# Resolves "latest" to a concrete tag; empty when no release exists yet.
+# Resolves "latest" to a concrete tag; empty when no release exists yet, non-zero when the lookup itself fails.
 _release_resolve_tag() {
     local tag="$MILOG_RELEASE_TAG"
     if [[ "$tag" != "latest" ]]; then
         printf '%s' "$tag"; return 0
     fi
-    # /releases/latest redirects to /releases/tag/<tag>.
-    local loc
-    loc=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
-        "https://github.com/${MILOG_RELEASE_REPO}/releases/latest" 2>/dev/null) || return 0
-    [[ "$loc" =~ /tag/([^/?#]+) ]] || { printf ''; return 0; }
-    printf '%s' "${BASH_REMATCH[1]}"
+    # /releases/latest redirects to /releases/tag/<tag>, or to /releases when nothing is tagged.
+    local out code loc
+    out=$(curl -sSL -o /dev/null -w '%{http_code} %{url_effective}' \
+        "https://github.com/${MILOG_RELEASE_REPO}/releases/latest" 2>/dev/null) || return 1
+    code="${out%% *}" loc="${out#* }"
+    [[ "$code" == 404 ]] && return 0
+    [[ "$code" == 2* ]] || return 1
+    [[ "$loc" =~ /tag/([^/?#]+) ]] && printf '%s' "${BASH_REMATCH[1]}"
+    return 0
 }
 
 # SHA-256 via sha256sum or shasum; empty when neither exists.
@@ -239,7 +242,10 @@ _release_install_companions() {
         info "prebuilt binaries: skipped ($(uname -s)/$(uname -m) not in the release matrix)"
         return 0
     fi
-    tag=$(_release_resolve_tag)
+    if ! tag=$(_release_resolve_tag); then
+        warn "prebuilt binaries: could not look up the latest release; skipping"
+        return 0
+    fi
     if [[ -z "$tag" ]]; then
         info "prebuilt binaries: no release tagged yet — skipping (milog monitor / bash-only install still works)"
         return 0
@@ -360,7 +366,8 @@ EOF
 # milog.sh from the checksummed release archive; non-zero only when no release exists, so the caller falls back to main.
 _release_fetch_script() {
     local os arch tag tmp
-    tag=$(_release_resolve_tag)
+    tag=$(_release_resolve_tag) \
+        || die "could not look up the latest release of ${MILOG_RELEASE_REPO}; refusing to fall back to the unverified main branch"
     if [[ -z "$tag" ]]; then
         warn "no release tagged yet; falling back to milog.sh from the main branch"
         return 1
