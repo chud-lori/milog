@@ -91,6 +91,7 @@ jobs:
           bash tests/smoke_bottleneck.sh
           bash tests/smoke_version_update.sh
           bash tests/smoke_doctor_risks.sh
+          bash tests/smoke_security_hardening.sh
 
       - name: Go vet
         working-directory: go

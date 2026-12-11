@@ -9,12 +9,20 @@ _cfg_ensure_dir() {
 # LOGS as written in the config file, ignoring script defaults; one app per line.
 _cfg_read_logs() {
     [[ -f "$MILOG_CONFIG" ]] || return 0
-    (
-        LOGS=()
-        # shellcheck disable=SC1090
-        . "$MILOG_CONFIG" 2>/dev/null || true
-        (( ${#LOGS[@]} > 0 )) && printf '%s\n' "${LOGS[@]}"
-    )
+    # Parsed, never sourced: under sudo this runs as root on a user-writable file.
+    awk '
+        !on && /^[[:space:]]*(export[[:space:]]+)?LOGS=\(/ { sub(/^[^(]*\(/, ""); on = 1; n = 0 }
+        on {
+            for (i = 1; i <= NF; i++) {
+                t = $i
+                if (t ~ /^#/) break
+                if ((j = index(t, ")"))) { t = substr(t, 1, j - 1); on = 0 }
+                gsub(/["\047]/, "", t)
+                if (t != "") v[++n] = t
+                if (!on) break
+            }
+        }
+        END { for (i = 1; i <= n; i++) print v[i] }' "$MILOG_CONFIG" 2>/dev/null || true
 }
 
 _cfg_write_line() {

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Event is a process exec, with parent info looked up in /proc rather than
@@ -138,8 +139,8 @@ func matchShellFromWebWorker(e Event) (Hit, bool) {
 		return Hit{}, false
 	}
 	return Hit{
-		RuleKey: "process:shell_from_web_worker:" + e.ParentComm + ":" + e.Comm,
-		Title:   "Shell from web worker: " + e.ParentComm + " → " + e.Comm,
+		RuleKey: "process:shell_from_web_worker:" + keyComm(e.ParentComm) + ":" + keyComm(e.Comm),
+		Title:   "Shell from web worker: " + keyComm(e.ParentComm) + " → " + keyComm(e.Comm),
 		Body: "```pid=" + uitoa(e.PID) + " ppid=" + uitoa(e.PPID) +
 			" uid=" + uitoa(e.UID) + " comm=" + e.Comm +
 			" parent=" + e.ParentComm + " exe=" + e.Filename + "```",
@@ -152,7 +153,7 @@ func matchExecFromTmp(e Event) (Hit, bool) {
 	for _, prefix := range tmpExecPrefixes {
 		if strings.HasPrefix(e.Filename, prefix) {
 			return Hit{
-				RuleKey: "process:exec_from_tmp:" + e.Comm,
+				RuleKey: "process:exec_from_tmp:" + keyComm(e.Comm),
 				Title:   "Exec from tmp: " + e.Filename,
 				Body: "```pid=" + uitoa(e.PID) + " ppid=" + uitoa(e.PPID) +
 					" uid=" + uitoa(e.UID) + " comm=" + e.Comm +
@@ -174,8 +175,8 @@ func matchSuidEscalation(e Event) (Hit, bool) {
 		return Hit{}, false
 	}
 	return Hit{
-		RuleKey: "process:suid_escalation:" + e.ParentComm + ":" + e.Comm,
-		Title:   "SUID escalation: " + e.ParentComm + " → uid=0 " + e.Comm,
+		RuleKey: "process:suid_escalation:" + keyComm(e.ParentComm) + ":" + keyComm(e.Comm),
+		Title:   "SUID escalation: " + keyComm(e.ParentComm) + " → uid=0 " + keyComm(e.Comm),
 		Body: "```pid=" + uitoa(e.PID) + " ppid=" + uitoa(e.PPID) +
 			" uid=" + uitoa(e.UID) + " comm=" + e.Comm +
 			" parent=" + e.ParentComm + " exe=" + e.Filename + "```",
@@ -314,8 +315,8 @@ func matchUnexpectedOutbound(e NetEvent) (Hit, bool) {
 	}
 	dest := e.DAddr + ":" + uitoa(uint32(e.DPort))
 	return Hit{
-		RuleKey: "net:unexpected_outbound:" + e.Comm,
-		Title:   "Unexpected outbound: " + e.Comm + " → " + dest,
+		RuleKey: "net:unexpected_outbound:" + keyComm(e.Comm),
+		Title:   "Unexpected outbound: " + keyComm(e.Comm) + " → " + dest,
 		Body: "```pid=" + uitoa(e.PID) + " ppid=" + uitoa(e.PPID) +
 			" uid=" + uitoa(e.UID) + " comm=" + e.Comm +
 			" parent=" + e.ParentComm + " dst=" + dest + "```",
@@ -707,8 +708,8 @@ func matchSensitiveRead(e FileEvent) (Hit, bool) {
 		color = colorRed
 	}
 	return Hit{
-		RuleKey: "file:sensitive_read:" + e.Comm + ":" + e.Filename,
-		Title:   "Sensitive file read: " + e.Comm + " (uid=" + uitoa(e.UID) + ") → " + e.Filename,
+		RuleKey: "file:sensitive_read:" + keyComm(e.Comm) + ":" + e.Filename,
+		Title:   "Sensitive file read: " + keyComm(e.Comm) + " (uid=" + uitoa(e.UID) + ") → " + e.Filename,
 		Body: "```pid=" + uitoa(e.PID) + " ppid=" + uitoa(e.PPID) +
 			" uid=" + uitoa(e.UID) + " comm=" + e.Comm + procField(e.Comm, e.ProcComm) +
 			" parent=" + e.ParentComm + " path=" + e.Filename +
@@ -751,6 +752,16 @@ func procField(comm, procComm string) string {
 		return ""
 	}
 	return " proc=" + procComm
+}
+
+// keyComm blanks control characters in a self-chosen process name so it can't split milog's TSV alert state.
+func keyComm(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '_'
+		}
+		return r
+	}, s)
 }
 
 // uhex formats v in lowercase hex.
@@ -872,8 +883,8 @@ func matchPtraceInject(e PtraceEvent) (Hit, bool) {
 	}
 	req := ptraceRequestName(e.Request)
 	return Hit{
-		RuleKey: "proc:ptrace_inject:" + e.Comm + ":" + uitoa(e.TargetPID),
-		Title:   "Process injection via ptrace: " + e.Comm + " → pid " + uitoa(e.TargetPID) + " (" + req + ")",
+		RuleKey: "proc:ptrace_inject:" + keyComm(e.Comm) + ":" + uitoa(e.TargetPID),
+		Title:   "Process injection via ptrace: " + keyComm(e.Comm) + " → pid " + uitoa(e.TargetPID) + " (" + req + ")",
 		Body: "```pid=" + uitoa(e.PID) + " ppid=" + uitoa(e.PPID) +
 			" uid=" + uitoa(e.UID) + " comm=" + e.Comm + procField(e.Comm, e.ProcComm) +
 			" parent=" + e.ParentComm + " target_pid=" + uitoa(e.TargetPID) +
@@ -974,8 +985,8 @@ func matchKmodLoad(e KmodEvent) (Hit, bool) {
 		mod = "<unknown>"
 	}
 	return Hit{
-		RuleKey: "proc:kmod_load:" + e.Comm + ":" + mod,
-		Title:   "Kernel module loaded: " + mod + " by " + e.Comm,
+		RuleKey: "proc:kmod_load:" + keyComm(e.Comm) + ":" + mod,
+		Title:   "Kernel module loaded: " + mod + " by " + keyComm(e.Comm),
 		Body: "```pid=" + uitoa(e.PID) + " ppid=" + uitoa(e.PPID) +
 			" uid=" + uitoa(e.UID) + " comm=" + e.Comm + procField(e.Comm, e.ProcComm) +
 			" parent=" + e.ParentComm + " module=" + mod + "```",
@@ -1161,9 +1172,9 @@ func matchSyscallBurst(e RateAnomalyEvent) (Hit, bool) {
 	rate := float64(e.Count) / windowSec
 	meanRate := e.Mean / windowSec
 	stddevRate := e.Stddev / windowSec
-	dest := e.Comm + "(pid=" + uitoa(e.PID) + ")"
+	dest := keyComm(e.Comm) + "(pid=" + uitoa(e.PID) + ")"
 	return Hit{
-		RuleKey: "process:syscall_burst:" + e.Comm + ":" + uitoa(e.PID),
+		RuleKey: "process:syscall_burst:" + keyComm(e.Comm) + ":" + uitoa(e.PID),
 		Title:   "Syscall rate anomaly: " + dest + " — " + ftoa1(rate) + "/s vs baseline " + ftoa1(meanRate) + "/s ±" + ftoa1(stddevRate),
 		Body: "```pid=" + uitoa(e.PID) + " ppid=" + uitoa(e.PPID) +
 			" uid=" + uitoa(e.UID) + " comm=" + e.Comm +
@@ -1274,8 +1285,8 @@ func matchBpfLoad(e BpfLoadEvent) (Hit, bool) {
 		return Hit{}, false
 	}
 	return Hit{
-		RuleKey: "proc:bpf_load:" + e.Comm,
-		Title:   "BPF program loaded by non-allowlisted process: " + e.Comm,
+		RuleKey: "proc:bpf_load:" + keyComm(e.Comm),
+		Title:   "BPF program loaded by non-allowlisted process: " + keyComm(e.Comm),
 		Body: "```pid=" + uitoa(e.PID) + " ppid=" + uitoa(e.PPID) +
 			" uid=" + uitoa(e.UID) + " comm=" + e.Comm + procField(e.Comm, e.ProcComm) +
 			" parent=" + e.ParentComm + " cmd=BPF_PROG_LOAD```",
