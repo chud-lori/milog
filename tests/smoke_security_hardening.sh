@@ -75,6 +75,21 @@ printf 'SLOW_EXCLUDE_PATHS="x"\n' > "$tmp/cfg/esc.sh"
 bash -c '. "$1" help >/dev/null; MILOG_CONFIG="$2"; config_set SLOW_EXCLUDE_PATHS "a\\tb"' _ "$MILOG" "$tmp/cfg/esc.sh" >/dev/null
 grep -qxF 'SLOW_EXCLUDE_PATHS="a\tb"' "$tmp/cfg/esc.sh" || fail "config set rewrote a backslash: $(cat -A "$tmp/cfg/esc.sh")"
 
+# config set only accepts a shell identifier as KEY, so it can neither inject code nor act as a regex.
+printf 'REFRESH=5\n' > "$tmp/cfg/key.sh"
+for key in '.*' "\$(touch $tmp/pwned)" 'A B' '1X' 'X;Y' 'X+'; do
+    if bash -c '. "$1" help >/dev/null; MILOG_CONFIG="$2"; config_set "$3" 1' _ "$MILOG" "$tmp/cfg/key.sh" "$key" >/dev/null 2>&1; then
+        fail "config set accepted key: $key"
+    fi
+done
+[[ "$(cat "$tmp/cfg/key.sh")" == 'REFRESH=5' ]] || fail "config set wrote an invalid key: $(cat "$tmp/cfg/key.sh")"
+
+# Rewrites find `export KEY=` lines, as _cfg_read_logs does, and keep the export.
+printf 'export LOGS=(\n    api\n)\nexport REFRESH=5\n' > "$tmp/cfg/export.sh"
+bash -c '. "$1" help >/dev/null; MILOG_CONFIG="$2"; config_add admin && config_set REFRESH 3' _ "$MILOG" "$tmp/cfg/export.sh" >/dev/null
+[[ "$(cat "$tmp/cfg/export.sh")" == $'export LOGS=(api admin)\nexport REFRESH=3' ]] \
+    || fail "export lines were not rewritten in place: $(cat "$tmp/cfg/export.sh")"
+
 # Control characters in a probe rule key or title can't forge alert state rows.
 MILOG_ALERTS_ENABLED=1 "$MILOG" _internal_alert $'process:exec_from_tmp:x\ncpu\t1' $'Exec\nfrom\ttmp' body >/dev/null 2>&1
 [[ $(wc -l < "$state/alerts.state") -eq 1 ]] || fail "alerts.state has extra rows: $(cat -A "$state/alerts.state")"
