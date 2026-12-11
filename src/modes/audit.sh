@@ -1198,13 +1198,13 @@ _audit_accounts_diff() {
             baseline="$dir/$(_audit_accounts_legacy_name "$path").baseline"
         fi
         if [[ ! -f "$baseline" ]]; then
-            awk -v p="$path" 'NF { printf "ADDED\t%s\t%s\n", p, $0 }' "$path" 2>/dev/null
+            P="$path" awk 'NF { printf "ADDED\t%s\t%s\n", ENVIRON["P"], $0 }' "$path" 2>/dev/null
             continue
         fi
         comm -23 <(sort -u "$path" 2>/dev/null) <(sort -u "$baseline") \
-            | awk -v p="$path" 'NF { printf "ADDED\t%s\t%s\n", p, $0 }'
+            | P="$path" awk 'NF { printf "ADDED\t%s\t%s\n", ENVIRON["P"], $0 }'
         comm -13 <(sort -u "$path" 2>/dev/null) <(sort -u "$baseline") \
-            | awk -v p="$path" 'NF { printf "REMOVED\t%s\t%s\n", p, $0 }'
+            | P="$path" awk 'NF { printf "REMOVED\t%s\t%s\n", ENVIRON["P"], $0 }'
     done < <(_audit_accounts_expand)
 }
 

@@ -32,8 +32,20 @@ _cfg_write_line() {
     [[ -e "$MILOG_CONFIG" ]] || : > "$MILOG_CONFIG"
     if grep -qE "^[[:space:]]*${key}=" "$MILOG_CONFIG" 2>/dev/null; then
         local tmp; tmp=$(mktemp)
-        awk -v k="$key" -v repl="$line" '
-            $0 ~ "^[[:space:]]*" k "=" && !done { print repl; done=1; next }
+        # A multi-line KEY=( ... ) block is dropped up to the line that closes it, as _cfg_read_logs reads it.
+        MILOG_K="$key" MILOG_REPL="$line" awk '
+            function closes(s,   i, n, t) {
+                n = split(s, t)
+                for (i = 1; i <= n; i++) { if (t[i] ~ /^#/) return 0; if (index(t[i], ")")) return 1 }
+                return 0
+            }
+            skip { if (closes($0)) skip = 0; next }
+            $0 ~ "^[[:space:]]*" ENVIRON["MILOG_K"] "=" && !done {
+                print ENVIRON["MILOG_REPL"]; done = 1
+                rest = substr($0, index($0, "=") + 1)
+                if (rest ~ /^\(/) skip = !closes(substr(rest, 2))
+                next
+            }
             { print }
         ' "$MILOG_CONFIG" > "$tmp" && mv "$tmp" "$MILOG_CONFIG"
     else

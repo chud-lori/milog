@@ -24,8 +24,8 @@ _alert_write_config() {
     [[ -e "$file" ]] || : > "$file"
     if grep -qE "^[[:space:]]*${key}=" "$file" 2>/dev/null; then
         tmp=$(mktemp "$dir/.cfg.XXXXXX") || return 1
-        awk -v k="$key" -v repl="$line" '
-            $0 ~ "^[[:space:]]*" k "=" && !done { print repl; done=1; next }
+        MILOG_K="$key" MILOG_REPL="$line" awk '
+            $0 ~ "^[[:space:]]*" ENVIRON["MILOG_K"] "=" && !done { print ENVIRON["MILOG_REPL"]; done=1; next }
             { print }
         ' "$file" > "$tmp" && mv "$tmp" "$file"
     else

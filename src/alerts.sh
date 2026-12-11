@@ -408,7 +408,7 @@ alert_silence_add() {
     tmp=$(mktemp "$f.add.XXXXXX" 2>/dev/null) || return 1
     {
         # Also drops expired rows so the file doesn't grow.
-        awk -F'\t' -v k="$key" -v now="$now" 'BEGIN{OFS="\t"} $1 != k && $2+0 > now' \
+        MILOG_K="$key" awk -F'\t' -v now="$now" 'BEGIN{OFS="\t"} $1 != ENVIRON["MILOG_K"] && $2+0 > now' \
             "$f" 2>/dev/null
         printf '%s\t%s\t%s\t%s\t%s\n' "$key" "$until_epoch" "$now" "$who" "$message"
     } > "$tmp" && mv "$tmp" "$f" 2>/dev/null
@@ -422,12 +422,12 @@ alert_silence_remove() {
     local f="$ALERT_STATE_DIR/alerts.silences"
     [[ -f "$f" ]] || return 1
     # awk field compare instead of grep with a literal tab, which BSD grep handles differently.
-    awk -F'\t' -v k="$key" 'BEGIN{found=1} $1==k {found=0; exit} END{exit found}' \
+    MILOG_K="$key" awk -F'\t' 'BEGIN{found=1} $1==ENVIRON["MILOG_K"] {found=0; exit} END{exit found}' \
         "$f" 2>/dev/null \
         || return 1
     local tmp
     tmp=$(mktemp "$f.rm.XXXXXX" 2>/dev/null) || return 1
-    awk -F'\t' -v k="$key" 'BEGIN{OFS="\t"} $1 != k' "$f" 2>/dev/null > "$tmp" \
+    MILOG_K="$key" awk -F'\t' 'BEGIN{OFS="\t"} $1 != ENVIRON["MILOG_K"]' "$f" 2>/dev/null > "$tmp" \
         && mv "$tmp" "$f" 2>/dev/null
     [[ -f "$tmp" ]] && rm -f "$tmp"
     return 0
@@ -717,7 +717,8 @@ _alert_gate() {
     local state_file="$ALERT_STATE_DIR/alerts.state"
     local now last
     now=$(date +%s)
-    last=$(awk -v k="$key" -F'\t' '$1==k {print $2; exit}' "$state_file" 2>/dev/null)
+    # ENVIRON, not -v: -v would turn a key like \143pu into cpu.
+    last=$(MILOG_K="$key" awk -F'\t' '$1==ENVIRON["MILOG_K"] {print $2; exit}' "$state_file" 2>/dev/null)
     if [[ -n "$last" ]] && (( now - last < ALERT_COOLDOWN )); then
         return 1
     fi
@@ -731,7 +732,7 @@ _alert_stamp_key() {
     # mktemp, not $$: daemon watchers are subshells that share the parent's $$.
     tmp=$(mktemp "$ALERT_STATE_DIR/alerts.state.tmp.XXXXXX" 2>/dev/null) || return 1
     {
-        awk -v k="$key" -F'\t' 'BEGIN{OFS="\t"} $1!=k' "$state_file" 2>/dev/null
+        MILOG_K="$key" awk -F'\t' 'BEGIN{OFS="\t"} $1!=ENVIRON["MILOG_K"]' "$state_file" 2>/dev/null
         printf '%s\t%s\n' "$key" "$now"
     } > "$tmp" && mv "$tmp" "$state_file" 2>/dev/null
     [[ -f "$tmp" ]] && rm -f "$tmp"
