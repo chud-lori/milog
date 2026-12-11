@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# MILOG_VERSION=v0.9.3-1-ge0702a8
-# MILOG_BUILT=2026-12-10T08:14:31Z
+# MILOG_VERSION=v0.9.3-4-g0ec4379
+# MILOG_BUILT=2026-12-11T06:05:21Z
 # MiLog — nginx + system monitor.
 set -euo pipefail
 
@@ -801,7 +801,7 @@ alert_silence_add() {
     tmp=$(mktemp "$f.add.XXXXXX" 2>/dev/null) || return 1
     {
         # Also drops expired rows so the file doesn't grow.
-        awk -F'\t' -v k="$key" -v now="$now" 'BEGIN{OFS="\t"} $1 != k && $2+0 > now' \
+        MILOG_K="$key" awk -F'\t' -v now="$now" 'BEGIN{OFS="\t"} $1 != ENVIRON["MILOG_K"] && $2+0 > now' \
             "$f" 2>/dev/null
         printf '%s\t%s\t%s\t%s\t%s\n' "$key" "$until_epoch" "$now" "$who" "$message"
     } > "$tmp" && mv "$tmp" "$f" 2>/dev/null
@@ -815,12 +815,12 @@ alert_silence_remove() {
     local f="$ALERT_STATE_DIR/alerts.silences"
     [[ -f "$f" ]] || return 1
     # awk field compare instead of grep with a literal tab, which BSD grep handles differently.
-    awk -F'\t' -v k="$key" 'BEGIN{found=1} $1==k {found=0; exit} END{exit found}' \
+    MILOG_K="$key" awk -F'\t' 'BEGIN{found=1} $1==ENVIRON["MILOG_K"] {found=0; exit} END{exit found}' \
         "$f" 2>/dev/null \
         || return 1
     local tmp
     tmp=$(mktemp "$f.rm.XXXXXX" 2>/dev/null) || return 1
-    awk -F'\t' -v k="$key" 'BEGIN{OFS="\t"} $1 != k' "$f" 2>/dev/null > "$tmp" \
+    MILOG_K="$key" awk -F'\t' 'BEGIN{OFS="\t"} $1 != ENVIRON["MILOG_K"]' "$f" 2>/dev/null > "$tmp" \
         && mv "$tmp" "$f" 2>/dev/null
     [[ -f "$tmp" ]] && rm -f "$tmp"
     return 0
@@ -1110,7 +1110,8 @@ _alert_gate() {
     local state_file="$ALERT_STATE_DIR/alerts.state"
     local now last
     now=$(date +%s)
-    last=$(awk -v k="$key" -F'\t' '$1==k {print $2; exit}' "$state_file" 2>/dev/null)
+    # ENVIRON, not -v: -v would turn a key like \143pu into cpu.
+    last=$(MILOG_K="$key" awk -F'\t' '$1==ENVIRON["MILOG_K"] {print $2; exit}' "$state_file" 2>/dev/null)
     if [[ -n "$last" ]] && (( now - last < ALERT_COOLDOWN )); then
         return 1
     fi
@@ -1124,7 +1125,7 @@ _alert_stamp_key() {
     # mktemp, not $$: daemon watchers are subshells that share the parent's $$.
     tmp=$(mktemp "$ALERT_STATE_DIR/alerts.state.tmp.XXXXXX" 2>/dev/null) || return 1
     {
-        awk -v k="$key" -F'\t' 'BEGIN{OFS="\t"} $1!=k' "$state_file" 2>/dev/null
+        MILOG_K="$key" awk -F'\t' 'BEGIN{OFS="\t"} $1!=ENVIRON["MILOG_K"]' "$state_file" 2>/dev/null
         printf '%s\t%s\n' "$key" "$now"
     } > "$tmp" && mv "$tmp" "$state_file" 2>/dev/null
     [[ -f "$tmp" ]] && rm -f "$tmp"
@@ -2286,8 +2287,8 @@ _alert_write_config() {
     [[ -e "$file" ]] || : > "$file"
     if grep -qE "^[[:space:]]*${key}=" "$file" 2>/dev/null; then
         tmp=$(mktemp "$dir/.cfg.XXXXXX") || return 1
-        awk -v k="$key" -v repl="$line" '
-            $0 ~ "^[[:space:]]*" k "=" && !done { print repl; done=1; next }
+        MILOG_K="$key" MILOG_REPL="$line" awk '
+            $0 ~ "^[[:space:]]*" ENVIRON["MILOG_K"] "=" && !done { print ENVIRON["MILOG_REPL"]; done=1; next }
             { print }
         ' "$file" > "$tmp" && mv "$tmp" "$file"
     else
@@ -4243,13 +4244,13 @@ _audit_accounts_diff() {
             baseline="$dir/$(_audit_accounts_legacy_name "$path").baseline"
         fi
         if [[ ! -f "$baseline" ]]; then
-            awk -v p="$path" 'NF { printf "ADDED\t%s\t%s\n", p, $0 }' "$path" 2>/dev/null
+            P="$path" awk 'NF { printf "ADDED\t%s\t%s\n", ENVIRON["P"], $0 }' "$path" 2>/dev/null
             continue
         fi
         comm -23 <(sort -u "$path" 2>/dev/null) <(sort -u "$baseline") \
-            | awk -v p="$path" 'NF { printf "ADDED\t%s\t%s\n", p, $0 }'
+            | P="$path" awk 'NF { printf "ADDED\t%s\t%s\n", ENVIRON["P"], $0 }'
         comm -13 <(sort -u "$path" 2>/dev/null) <(sort -u "$baseline") \
-            | awk -v p="$path" 'NF { printf "REMOVED\t%s\t%s\n", p, $0 }'
+            | P="$path" awk 'NF { printf "REMOVED\t%s\t%s\n", ENVIRON["P"], $0 }'
     done < <(_audit_accounts_expand)
 }
 
@@ -5673,8 +5674,20 @@ _cfg_write_line() {
     [[ -e "$MILOG_CONFIG" ]] || : > "$MILOG_CONFIG"
     if grep -qE "^[[:space:]]*${key}=" "$MILOG_CONFIG" 2>/dev/null; then
         local tmp; tmp=$(mktemp)
-        awk -v k="$key" -v repl="$line" '
-            $0 ~ "^[[:space:]]*" k "=" && !done { print repl; done=1; next }
+        # A multi-line KEY=( ... ) block is dropped up to the line that closes it, as _cfg_read_logs reads it.
+        MILOG_K="$key" MILOG_REPL="$line" awk '
+            function closes(s,   i, n, t) {
+                n = split(s, t)
+                for (i = 1; i <= n; i++) { if (t[i] ~ /^#/) return 0; if (index(t[i], ")")) return 1 }
+                return 0
+            }
+            skip { if (closes($0)) skip = 0; next }
+            $0 ~ "^[[:space:]]*" ENVIRON["MILOG_K"] "=" && !done {
+                print ENVIRON["MILOG_REPL"]; done = 1
+                rest = substr($0, index($0, "=") + 1)
+                if (rest ~ /^\(/) skip = !closes(substr(rest, 2))
+                next
+            }
             { print }
         ' "$MILOG_CONFIG" > "$tmp" && mv "$tmp" "$MILOG_CONFIG"
     else
