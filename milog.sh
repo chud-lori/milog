@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# MILOG_VERSION=v0.9.3-4-g0ec4379
-# MILOG_BUILT=2026-12-11T06:05:21Z
+# MILOG_VERSION=v0.9.4-1-gc21498f
+# MILOG_BUILT=2026-12-11T07:34:55Z
 # MiLog — nginx + system monitor.
 set -euo pipefail
 
@@ -5667,23 +5667,25 @@ _cfg_read_logs() {
         END { for (i = 1; i <= n; i++) print v[i] }' "$MILOG_CONFIG" 2>/dev/null || true
 }
 
+# awk: does line s assign ENVIRON["MILOG_K"], with or without `export `? Compared literally, never as a regex.
+_CFG_AWK_IS_KEY='function is_key(s) { sub(/^[[:space:]]*(export[[:space:]]+)?/, "", s); return index(s, ENVIRON["MILOG_K"] "=") == 1 }'
+
 _cfg_write_line() {
     local line="$1" key="${1%%=*}"
-    key="${key//+/[+]}"
     _cfg_ensure_dir || return 1
     [[ -e "$MILOG_CONFIG" ]] || : > "$MILOG_CONFIG"
-    if grep -qE "^[[:space:]]*${key}=" "$MILOG_CONFIG" 2>/dev/null; then
+    if MILOG_K="$key" awk "$_CFG_AWK_IS_KEY"' is_key($0) { f = 1; exit } END { exit !f }' "$MILOG_CONFIG" 2>/dev/null; then
         local tmp; tmp=$(mktemp)
         # A multi-line KEY=( ... ) block is dropped up to the line that closes it, as _cfg_read_logs reads it.
-        MILOG_K="$key" MILOG_REPL="$line" awk '
+        MILOG_K="$key" MILOG_REPL="$line" awk "$_CFG_AWK_IS_KEY"'
             function closes(s,   i, n, t) {
                 n = split(s, t)
                 for (i = 1; i <= n; i++) { if (t[i] ~ /^#/) return 0; if (index(t[i], ")")) return 1 }
                 return 0
             }
             skip { if (closes($0)) skip = 0; next }
-            $0 ~ "^[[:space:]]*" ENVIRON["MILOG_K"] "=" && !done {
-                print ENVIRON["MILOG_REPL"]; done = 1
+            is_key($0) && !done {
+                print ($0 ~ /^[[:space:]]*export[[:space:]]/ ? "export " : "") ENVIRON["MILOG_REPL"]; done = 1
                 rest = substr($0, index($0, "=") + 1)
                 if (rest ~ /^\(/) skip = !closes(substr(rest, 2))
                 next
@@ -5817,9 +5819,9 @@ _cfg_set_array() {
     done
     line="${line% })"
     # A plain KEY="..." line from older versions only replaced element 0; drop it.
-    if [[ -f "$MILOG_CONFIG" ]] && grep -qE "^[[:space:]]*${key}=[^(]" "$MILOG_CONFIG"; then
+    if [[ -f "$MILOG_CONFIG" ]] && grep -qE "^[[:space:]]*(export[[:space:]]+)?${key}=[^(]" "$MILOG_CONFIG"; then
         local tmp; tmp=$(mktemp)
-        awk -v re="^[[:space:]]*${key}=[^(]" '$0 !~ re' "$MILOG_CONFIG" > "$tmp" && mv "$tmp" "$MILOG_CONFIG"
+        awk -v re="^[[:space:]]*(export[[:space:]]+)?${key}=[^(]" '$0 !~ re' "$MILOG_CONFIG" > "$tmp" && mv "$tmp" "$MILOG_CONFIG"
         echo -e "${Y}Removed${NC} old string-form ${key}= line (it never worked as a list)"
     fi
     _cfg_write_line "$line"
@@ -5830,6 +5832,10 @@ config_set() {
     local key="$1" val="$2"
     if [[ -z "$key" || $# -lt 2 ]]; then
         echo -e "${R}Usage:${NC} milog config set <KEY> <VALUE>"
+        return 1
+    fi
+    if [[ ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        echo -e "${R}Invalid key:${NC} '$key' (letters, digits and _ only, not starting with a digit)" >&2
         return 1
     fi
     if [[ "$_CFG_ARRAY_KEYS" == *" $key "* ]]; then
